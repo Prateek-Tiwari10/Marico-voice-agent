@@ -1,0 +1,79 @@
+[
+  {
+    "file": "01_parachute_15.webm",
+    "say": "Parachute 500 ml ke pandrah piece bhej dijiye",
+    "expected": [{"sku_id": "P001", "packs": 15}]
+  },
+  {
+    "file": "02_two_sizes.webm",
+    "say": "500 ml wala 15 aur 200 ml wala 10 de do",
+    "context": "Ji, Parachute Coconut Oil ka order le loon?",
+    "expected": [{"sku_id": "P001", "packs": 15}, {"sku_id": "P002", "packs": 10}]
+  },
+  {
+    "file": "03_saffola_gold_english.webm",
+    "say": "Send ten Saffola Gold one litre",
+    "expected": [{"sku_id": "P006", "packs": 10}]
+  },
+  {
+    "file": "04_saffola_gold_litres.webm",
+    "say": "Saffola Gold dus litre",
+    "expected": [{"clarify": true}]
+  },
+  {
+    "file": "05_small_bottle.webm",
+    "say": "Parachute chhoti bottle chahiye",
+    "expected": [{"clarify": true}]
+  },
+  {
+    "file": "06_gel_dozen.webm",
+    "say": "Set Wet gel ek darjan",
+    "expected": [{"sku_id": "P014", "packs": 12}]
+  },
+  {
+    "file": "07_boxes.webm",
+    "say": "Parachute do box",
+    "expected": [{"clarify": true}]
+  },
+  {
+    "file": "08_livon_small.webm",
+    "say": "Livon serum chhota wala paanch",
+    "expected": [{"sku_id": "P013", "packs": 5}]
+  },
+  {
+    "file": "09_masala_oats_packets.webm",
+    "say": "Masala oats bees packet",
+    "expected": [{"clarify": true}]
+  },
+  {
+    "file": "10_weight_for_volume.webm",
+    "say": "Saffola Gold do kilo",
+    "expected": [{"clarify": true}]
+  },
+  {
+    "file": "11_vague_quantity.webm",
+    "say": "Thoda zyada bhej do pichhli baar se",
+    "expected": [{"clarify": true}]
+  },
+  {
+    "file": "12_hindi_to_english.webm",
+    "say": "Parachute ka stock kam hai, send fifteen of the 500 ml",
+    "expected": [{"sku_id": "P001", "packs": 15}]
+  },
+  {
+    "file": "13_nihar_marathi.webm",
+    "say": "Nihar 500 ml che daha piece pathva",
+    "retailer_id": "R008",
+    "expected": [{"sku_id": "P018", "packs": 10}]
+  },
+  {
+    "file": "14_honey_peanut_butter.webm",
+    "say": "Saffola honey aur peanut butter do do",
+    "expected": [{"sku_id": "P019", "packs": 2}, {"sku_id": "P020", "packs": 2}]
+  },
+  {
+    "file": "15_competitor.webm",
+    "say": "Dabur amla tel dena",
+    "expected": [{"no_match": true}]
+  }
+]
