@@ -33,6 +33,7 @@ const call = {
   player: null,
   bargeStart: null,
   turnCount: 0,
+  timings: [],
 };
 
 function setPhase(phase) {
@@ -102,6 +103,25 @@ function addClipLink(item, blob) {
   link.download = `turn-${String(call.turnCount).padStart(2, "0")}.webm`;
   link.textContent = "save clip";
   item.querySelector(".meta").append(link);
+}
+
+function addTimings(item, timings, roundTripMs) {
+  const line = document.createElement("div");
+  line.className = "timings";
+  const parts = [`LLM ${timings.llm_ms} ms`, `TTS ${timings.tts_ms} ms`, `server ${timings.total_ms} ms`];
+  if (timings.stt_ms) parts.unshift(`STT ${timings.stt_ms} ms`);
+  parts.push(`round trip ${Math.round(roundTripMs)} ms`);
+  line.textContent = parts.join(" · ");
+  item.append(line);
+}
+
+function recordTimings(timings, roundTripMs) {
+  if (!timings.stt_ms) return;
+  call.timings.push({ ...timings, round_trip_ms: roundTripMs });
+  const average = (key) => Math.round(call.timings.reduce((sum, t) => sum + t[key], 0) / call.timings.length);
+  el("averages").textContent =
+    `Average over ${call.timings.length} turns: STT ${average("stt_ms")} · LLM ${average("llm_ms")} · ` +
+    `TTS ${average("tts_ms")} · round trip ${average("round_trip_ms")} ms`;
 }
 
 function micLevel() {
@@ -205,8 +225,10 @@ function play(audioB64) {
   });
 }
 
-function agentSays(data) {
-  addLine("agent", data.reply, data.reply_language);
+function agentSays(data, roundTripMs) {
+  const item = addLine("agent", data.reply, data.reply_language);
+  addTimings(item, data.timings, roundTripMs);
+  recordTimings(data.timings, roundTripMs);
   call.history.push({ role: "agent", text: data.reply });
   play(data.audio_b64);
 }
@@ -221,6 +243,7 @@ async function sendTurn(blob, durationMs) {
   form.append("history", JSON.stringify(call.history));
   form.append("duration_ms", Math.round(durationMs));
 
+  const sentAt = performance.now();
   try {
     const response = await fetch("/api/voice/turn", { method: "POST", body: form });
     const data = await response.json();
@@ -232,7 +255,7 @@ async function sendTurn(blob, durationMs) {
     addClipLink(item, blob);
     addUnderstood(item, data.understood);
     call.history.push({ role: "retailer", text: data.transcript || UNCLEAR_SPEECH });
-    agentSays(data);
+    agentSays(data, performance.now() - sentAt);
   } catch (error) {
     item.remove();
     showError(`Turn failed: ${error.message}`);
@@ -266,6 +289,8 @@ async function startCall() {
   call.retailerId = el("retailer").value;
   call.history = [];
   call.turnCount = 0;
+  call.timings = [];
+  el("averages").textContent = "";
   call.handsFree = el("handsfree").checked;
   try {
     await openMic();
@@ -278,6 +303,7 @@ async function startCall() {
   el("end").disabled = el("hold").disabled = false;
   setPhase("thinking");
 
+  const sentAt = performance.now();
   try {
     const response = await fetch("/api/voice/start", {
       method: "POST",
@@ -286,7 +312,7 @@ async function startCall() {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || data.detail || response.statusText);
-    if (call.active) agentSays(data);
+    if (call.active) agentSays(data, performance.now() - sentAt);
   } catch (error) {
     showError(`Could not start the call: ${error.message}`);
     endCall();
