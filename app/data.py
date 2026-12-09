@@ -275,8 +275,8 @@ def _check_stock(dataset: Dataset) -> list[str]:
     dates = sorted(dataset.inventory["Last_Updated"].astype(str).unique())
     if len(dates) > 1:
         issues.append(f"Stock snapshot has mixed dates: {', '.join(dates)}")
-    elif dates and dates[0] != config.SNAPSHOT_DATE:
-        issues.append(f"Stock snapshot is dated {dates[0]}, config expects {config.SNAPSHOT_DATE}")
+    elif dates and dates[0] != str(config.DATA_SNAPSHOT_DATE):
+        issues.append(f"Stock snapshot is dated {dates[0]}, config expects {str(config.DATA_SNAPSHOT_DATE)}")
     return issues
 
 
@@ -293,7 +293,7 @@ def _check_history(dataset: Dataset) -> list[str]:
     # Order_Date + Days_Since_Last_Order should land on the snapshot date for every row.
     implied = pd.to_datetime(history["Order_Date"]) + pd.to_timedelta(history["Days_Since_Last_Order"], unit="D")
     implied_dates = sorted(implied.dt.strftime("%Y-%m-%d").unique())
-    if implied_dates != [config.SNAPSHOT_DATE]:
+    if implied_dates != [str(config.DATA_SNAPSHOT_DATE)]:
         issues.append(
             "Days_Since_Last_Order does not match a single snapshot date "
             f"(implied: {', '.join(implied_dates[:5])})"
@@ -355,7 +355,7 @@ def summarise(dataset: Dataset) -> list[str]:
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     dataset = load_dataset()
-    print(f"Workbook: {config.DATA_FILE.relative_to(config.ROOT_DIR)}\n")
+    print(f"Workbook: {config.DATA_FILE.relative_to(config.BASE_DIR)}\n")
     print("\n".join(summarise(dataset)))
     issues = check_data(dataset)
     print(f"\nData issues ({len(issues)}):")
