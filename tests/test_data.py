@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from app import config
-from app.data import DataStore, parse_calling_window, parse_pack_size
+from app.data import DataStore, build_call_context, format_inr, parse_calling_window, parse_pack_size
 
 
 @pytest.fixture
@@ -130,3 +130,45 @@ def test_broken_references_are_reported(sheets):
     assert "distributor with no inventory: R001" in issues
     assert "Retailers without preferences (treated as do-not-call): R001" in issues
     assert store.get_retailer("R001").do_not_call is True
+
+
+def test_call_context(store):
+    context = build_call_context("R002", store)
+    assert context.distributor_id == store.get_retailer("R002").distributor_id
+    assert len(context.stock) == 20
+    assert len(context.history) == 10
+    averages = [record.avg_monthly_qty for record in context.history]
+    assert averages == sorted(averages, reverse=True)
+    assert context.recommendations == [] and context.cross_sell is None
+
+
+def test_call_context_stock_is_a_snapshot(store):
+    context = build_call_context("R002", store)
+    before = context.stock["P001"]
+    assert store.reserve_stock(context.distributor_id, "P001", 10) is True
+    assert context.stock["P001"] == before
+    assert store.get_stock(context.distributor_id, "P001") == before - 10
+
+
+def test_call_context_unknown_retailer(store):
+    with pytest.raises(ValueError):
+        build_call_context("R999", store)
+
+
+def test_call_context_carries_do_not_call(store):
+    context = build_call_context("R001", store)
+    assert context.retailer.do_not_call is True
+    assert "Do-not-call: flagged" in context.prompt_summary()
+
+
+def test_prompt_summary(store):
+    summary = build_call_context("R002", store).prompt_summary()
+    assert summary.startswith("Retailer: Modern Kirana Store (R002), Lucknow")
+    assert "Calling window: 17:00-19:00" in summary
+    assert len(summary.splitlines()) == 16
+
+
+def test_format_inr():
+    assert format_inr(2798) == "₹2,798"
+    assert format_inr(155000) == "₹1,55,000"
+    assert format_inr(840) == "₹840"

@@ -11,7 +11,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import date, time as clock_time, timedelta
+from datetime import date, datetime, time as clock_time, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -20,6 +20,8 @@ import pandas as pd
 from app import config
 
 logger = logging.getLogger(__name__)
+
+SAMPLE_RETAILER_ID = "R002"
 
 SHEETS = [
     "README", "Retailer_Master", "Product_Master", "Purchase_History",
@@ -444,6 +446,90 @@ def find_issues(sheets: dict[str, pd.DataFrame], store: DataStore, today: date |
     ]
 
 
+def format_inr(amount: float) -> str:
+    """Formats rupees with Indian digit grouping: 155000 -> '₹1,55,000'."""
+    digits = str(round(amount))
+    if len(digits) > 3:
+        head = re.sub(r"(\d)(?=(\d{2})+$)", r"\1,", digits[:-3])
+        digits = f"{head},{digits[-3:]}"
+    return f"₹{digits}"
+
+
+@dataclass
+class CallContext:
+    """Everything a call needs about one retailer, gathered before the call starts.
+
+    Stock is a snapshot taken at build time so the figures the agent quotes stay
+    consistent for the whole call; confirmation re-checks live stock separately.
+    """
+
+    retailer: Retailer
+    distributor_id: str
+    stock: dict[str, int]
+    stock_status: dict[str, str]
+    history: list[PurchaseRecord]
+    products: dict[str, Product]
+    recommendations: list = field(default_factory=list)
+    cross_sell: object | None = None
+    built_at: datetime = field(default_factory=datetime.now)
+
+    def prompt_summary(self) -> str:
+        """Returns a compact text block describing the retailer for the system prompt."""
+        retailer = self.retailer
+        window = (
+            f"{retailer.calling_window_start:%H:%M}-{retailer.calling_window_end:%H:%M}"
+            if retailer.calling_window_start and retailer.calling_window_end
+            else "unknown"
+        )
+        lines = [
+            f"Retailer: {retailer.name} ({retailer.retailer_id}), {retailer.city}, "
+            f"{retailer.outlet_type}, {retailer.segment} segment",
+            f"Language: {retailer.language} | Calling window: {window} | "
+            f"Buys every {retailer.purchase_frequency_days} days | "
+            f"Typical order {format_inr(retailer.typical_order_value)}",
+            f"Distributor: {self.distributor_id}",
+            "Usual products (last qty / avg monthly / days since):",
+        ]
+        for record in self.history:
+            product = self.products.get(record.sku_id)
+            label = product.label if product else "unknown product"
+            price = format_inr(product.price) if product else "no price"
+            stock = self.stock.get(record.sku_id, 0)
+            status = self.stock_status.get(record.sku_id, "Out of stock")
+            lines.append(
+                f"  {record.sku_id} {label} — {record.last_qty} / {record.avg_monthly_qty} / "
+                f"{record.days_since_last_order} days — stock {stock} ({status}) — {price}"
+            )
+        if retailer.preferred_brands:
+            lines.append(f"Preferred brands: {', '.join(retailer.preferred_brands)}")
+        lines.append(f"Cross-sell idea: {retailer.cross_sell_opportunity or 'none'}")
+        if retailer.do_not_call:
+            lines.append("Do-not-call: flagged")
+        return "\n".join(lines)
+
+
+def build_call_context(retailer_id: str, store: DataStore | None = None) -> CallContext:
+    """Gathers the retailer, their distributor's stock and their history for one call.
+
+    Do-not-call retailers are not blocked here; that is the planner's decision and the
+    context carries the flag.
+    """
+    store = store or get_store()
+    retailer = store.get_retailer(retailer_id)
+    if retailer is None:
+        raise ValueError(f"Unknown retailer: {retailer_id}")
+    distributor_stock = store.inventory.get(retailer.distributor_id, {})
+    history = sorted(store.get_history(retailer.retailer_id), key=lambda r: (-r.avg_monthly_qty, r.sku_id))
+    return CallContext(
+        retailer=retailer,
+        distributor_id=retailer.distributor_id,
+        stock={sku: stock.available for sku, stock in distributor_stock.items()},
+        stock_status={sku: stock.status for sku, stock in distributor_stock.items()},
+        history=history,
+        products=store.products,
+    )
+
+
 @lru_cache(maxsize=1)
 def get_store() -> DataStore:
     """Returns the shared store, reading the workbook on the first call only."""
@@ -471,7 +557,12 @@ def main() -> None:
     for issue in store.issues:
         print(f"  - {issue}")
 
-    print(f"\nWorkbook loaded in {load_ms:.0f} ms")
+    started = time.perf_counter()
+    context = build_call_context(SAMPLE_RETAILER_ID, store)
+    context_ms = (time.perf_counter() - started) * 1000
+    print(f"\nCall context for {SAMPLE_RETAILER_ID}:\n{context.prompt_summary()}")
+
+    print(f"\nWorkbook loaded in {load_ms:.0f} ms; call context built in {context_ms:.2f} ms")
 
 
 if __name__ == "__main__":
