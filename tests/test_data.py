@@ -1,7 +1,9 @@
 from datetime import time
 
+import pandas as pd
 import pytest
 
+from app import config
 from app.data import DataStore, parse_calling_window, parse_pack_size
 
 
@@ -9,6 +11,11 @@ from app.data import DataStore, parse_calling_window, parse_pack_size
 def store() -> DataStore:
     # A fresh store per test, since reserve_stock changes inventory.
     return DataStore.load()
+
+
+@pytest.fixture
+def sheets() -> dict[str, pd.DataFrame]:
+    return pd.read_excel(config.DATA_FILE, sheet_name=None)
 
 
 def test_counts(store):
@@ -91,3 +98,35 @@ def test_products_for_brand_is_case_insensitive(store):
 def test_products_in_category(store):
     edible_oils = {product.sku_id for product in store.products_in_category("Edible oil")}
     assert edible_oils == {"P006", "P007", "P008"}
+
+
+def test_known_issues_are_reported(store):
+    issues = " | ".join(store.issues)
+    assert "README says 100 rows in Distributor_Inventory; the workbook has 200" in issues
+    assert "README says 20 rows in Call_Scenarios; the workbook has 19" in issues
+    assert "16 distributor-SKU pairs are out of stock" in issues
+    assert "Stock snapshot is dated 2026-11-20" in issues
+
+
+def test_r001_do_not_call_is_called_out(store):
+    assert any("R001 Sharma Traders" in issue and "example call" in issue for issue in store.issues)
+
+
+def test_bad_stock_is_reported_not_raised(sheets):
+    inventory = sheets["Distributor_Inventory"].astype({"Available_Stock_Units": "float"})
+    inventory.loc[0, "Available_Stock_Units"] = -5
+    inventory.loc[1, "Available_Stock_Units"] = 2.5
+    sheets["Distributor_Inventory"] = inventory
+    issues = " | ".join(DataStore.from_sheets(sheets).issues)
+    assert "1 distributor-SKU pairs have negative stock" in issues
+    assert "Available_Stock_Units has 1 blank or non-integer values" in issues
+
+
+def test_broken_references_are_reported(sheets):
+    sheets["Retailer_Master"].loc[0, "Distributor_ID"] = "D099"
+    sheets["Retailer_Preferences"] = sheets["Retailer_Preferences"].iloc[1:]
+    store = DataStore.from_sheets(sheets)
+    issues = " | ".join(store.issues)
+    assert "distributor with no inventory: R001" in issues
+    assert "Retailers without preferences (treated as do-not-call): R001" in issues
+    assert store.get_retailer("R001").do_not_call is True
