@@ -22,3 +22,32 @@ DATA_SNAPSHOT_DATE = date(2026, 11, 20)
 
 # A retailer is due for a call once the latest order is this far into their usual cycle.
 DUE_THRESHOLD = 0.85
+
+# Speech-to-text (Sarvam Saaras). Code-mix mode keeps English words in Latin script and
+# Indic words in native script, which Bulbul reads back naturally.
+STT_MODEL = "saaras:v4"
+STT_MODE = "codemix"
+STT_MAX_SECONDS = 30
+STT_MAX_KEYTERMS = 50
+
+# Text-to-speech (Sarvam Bulbul). Speaker names differ between Bulbul models.
+TTS_MODEL = "bulbul:v3"
+TTS_SPEAKER = "shubh"
+TTS_SAMPLE_RATE = 22050
+TTS_LANGUAGES = {
+    "hi-IN", "en-IN", "bn-IN", "gu-IN", "kn-IN", "mr-IN", "pa-IN", "ta-IN", "te-IN", "ml-IN", "od-IN",
+}
+DEFAULT_TTS_LANGUAGE = "hi-IN"
+
+# Retailer Preferred_Language values mapped to the codes the speech services use.
+LANGUAGE_CODES = {
+    "Hindi": "hi-IN", "English": "en-IN", "Bengali": "bn-IN", "Gujarati": "gu-IN",
+    "Kannada": "kn-IN", "Marathi": "mr-IN", "Punjabi": "pa-IN", "Tamil": "ta-IN",
+    "Telugu": "te-IN", "Malayalam": "ml-IN", "Odia": "od-IN", "Assamese": "as-IN",
+}
+
+# LLM (Groq). Low reasoning effort keeps gpt-oss fast enough for a phone turn.
+LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "llama-3.3-70b-versatile")
+LLM_REASONING_EFFORT = "low"
+LLM_MAX_HISTORY_MESSAGES = 12
