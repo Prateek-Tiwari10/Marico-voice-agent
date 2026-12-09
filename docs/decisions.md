@@ -51,6 +51,55 @@ Each choice lists the reason, the alternatives considered and why they were not 
 - **Why not:** editing the source data hides problems a real integration would also face;
   ignoring them would let the agent make promises the data cannot back.
 
+## Voice: Sarvam (Saaras STT, Bulbul TTS)
+
+- **Reason:** built for Indian languages and code-mixed speech. Saaras covers all ten retailer
+  languages, auto-detects the language per turn (so a Hindi-to-English switch is picked up) and
+  accepts brand names as hints. Code-mix mode writes English words in Latin script and Hindi in
+  Devanagari, which Bulbul reads back naturally.
+- **Alternatives:** browser Web Speech API; Groq Whisper; Google / Azure speech.
+- **Why not:** browser speech is free but weak on Hinglish and differs by browser; Whisper is
+  fast but less accurate on Indian code-mixed speech and has no Indian voices for output;
+  the large clouds work but need more setup for a weaker Indic voice. A side-by-side
+  comparison is planned once the business logic is in place.
+- **Known gap:** Bulbul has no Assamese voice. The agent asks Assamese-speaking retailers
+  whether Hindi or Bengali is comfortable.
+
+## REST per turn first, streaming later
+
+- **Reason:** one request per turn (audio in; transcript, reply and audio out) is easy to debug,
+  and every stage is timed from the first version so each later speed-up is measurable.
+- **Alternatives:** streaming STT and TTS over WebSockets from the start.
+- **Why not:** more moving parts before the conversation itself is proven.
+
+## LLM: Groq, gpt-oss-120b with low reasoning effort
+
+- **Reason:** very low latency, which a phone turn needs; JSON output; cheap per call; an
+  OpenAI-compatible API. A fallback model is tried once if the primary call fails.
+- **Alternatives:** OpenAI / Anthropic hosted models; a self-hosted open model.
+- **Why not:** hosted frontier models are slower per turn for this short-reply task; self-hosting
+  adds infrastructure that a prototype does not need.
+
+## The LLM extracts, Python decides
+
+- **Reason:** the LLM returns what the retailer said ("parachute chhoti bottle", 2, "box"),
+  never a converted answer. A rule-based matcher (`app/catalog.py`) and unit resolver
+  (`app/units.py`) turn that into a SKU and pack count or a clarifying question. The rules
+  are deterministic, unit-tested and explainable, and they never guess a box size or convert
+  weight to volume.
+- **Alternatives:** let the LLM pick SKU IDs and quantities directly; fuzzy string matching; fine-tuning.
+- **Why not:** an LLM picking SKUs can silently guess; plain fuzzy matching cannot reason about
+  "smallest bottle" or "half litre"; fine-tuning is not justified for a 20-SKU catalogue.
+
+## Server and page: FastAPI + plain HTML/JS
+
+- **Reason:** FastAPI is small, typed and serves the static page too. The call page is one HTML
+  file and one script; turn detection is a simple energy threshold on the mic signal with
+  barge-in, and a hold-to-talk fallback.
+- **Alternatives:** Flask; React; a voice-agent platform (Vapi, Retell).
+- **Why not:** Flask needs more glue for uploads and typing; React adds a build step for one page;
+  hosted voice platforms hide the turn logic that this prototype needs to show.
+
 ## Configuration in `app/config.py` and `.env`
 
 - **Reason:** paths, secrets and thresholds sit in one file with no logic. `.env` is loaded with
