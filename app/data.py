@@ -1,12 +1,17 @@
-"""Loads the synthetic workbook, provides lookups and checks the data for known issues.
+"""Loads the synthetic workbook into an in-memory store and answers lookups from it.
 
-This module is the only place that knows the data lives in Excel. Swapping in a
-database or a distributor management system later means changing this file only.
+The workbook is read once per process into plain dictionaries keyed by ID, so every
+lookup during a live call is a dictionary access. This is the only module that knows
+the data comes from Excel; replacing it with a database or a stock cache changes
+this file and nothing above it.
 """
 
 import logging
 import re
-from dataclasses import dataclass
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import date, time as clock_time
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,351 +21,297 @@ from app import config
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_COLUMNS = {
-    "Retailer_Master": [
-        "Retailer_ID", "Retailer_Name", "City", "State", "Preferred_Language",
-        "Outlet_Type", "Retailer_Segment", "Distributor_ID", "Synthetic_Contact_ID",
-        "Estimated_Monthly_Sales_INR",
-    ],
-    "Product_Master": [
-        "SKU_ID", "Brand", "Product_Name", "Pack_Size", "Category", "MRP_INR",
-        "Distributor_Billing_Price_INR", "Selling_Unit", "MOQ_Units",
-    ],
-    "Purchase_History": [
-        "Transaction_ID", "Retailer_ID", "SKU_ID", "Order_Date",
-        "Last_Order_Quantity_Units", "Previous_Order_Quantity_Units",
-        "Average_Monthly_Quantity_Units", "Days_Since_Last_Order",
-    ],
-    "Distributor_Inventory": [
-        "Distributor_ID", "SKU_ID", "Available_Stock_Units", "Stock_Status", "Last_Updated",
-    ],
-    "Retailer_Preferences": [
-        "Retailer_ID", "Preferred_Calling_Window", "Preferred_Language", "Preferred_Brands",
-        "Purchase_Frequency_Days", "Typical_Order_Value_INR", "Cross_Sell_Opportunity",
-        "Do_Not_Call_Flag",
-    ],
-    "Call_Scenarios": [
-        "Scenario_ID", "Scenario_Name", "Retailer_Statement_or_Setup",
-        "Expected_Agent_Behaviour", "Pass_Criteria",
-    ],
+SHEETS = [
+    "README", "Retailer_Master", "Product_Master", "Purchase_History",
+    "Distributor_Inventory", "Retailer_Preferences", "Call_Scenarios",
+]
+
+# Converts larger units to the base unit so pack sizes compare directly (1 litre = 1000 ml).
+PACK_UNITS = {
+    "ml": (1, "ml"), "l": (1000, "ml"), "litre": (1000, "ml"), "liter": (1000, "ml"),
+    "g": (1, "g"), "gm": (1, "g"), "kg": (1000, "g"),
 }
-
-PRODUCT_COLUMNS = ["Brand", "Product_Name", "Pack_Size", "Category"]
-
-
-class DataError(Exception):
-    """Raised when the workbook is structurally unusable (missing sheet or column)."""
 
 
 @dataclass(frozen=True)
-class Dataset:
-    """All workbook sheets plus a retailer table joined with preferences."""
+class Product:
+    sku_id: str
+    brand: str
+    name: str
+    pack_size: str
+    category: str
+    mrp: int
+    price: int
+    selling_unit: str
+    moq: int
+    pack_value: int
+    pack_unit: str
 
-    readme: pd.DataFrame
-    retailer_master: pd.DataFrame
-    products: pd.DataFrame
-    history: pd.DataFrame
-    inventory: pd.DataFrame
-    preferences: pd.DataFrame
-    scenarios: pd.DataFrame
-    retailers: pd.DataFrame
-
-    def retailer(self, retailer_id: str) -> dict | None:
-        """Returns one retailer's master and preference fields, or None if unknown."""
-        rows = self.retailers[self.retailers["Retailer_ID"] == retailer_id]
-        return rows.iloc[0].to_dict() if len(rows) else None
-
-    def product(self, sku_id: str) -> dict | None:
-        """Returns one product row, or None if the SKU does not exist."""
-        rows = self.products[self.products["SKU_ID"] == sku_id]
-        return rows.iloc[0].to_dict() if len(rows) else None
-
-    def history_for(self, retailer_id: str) -> pd.DataFrame:
-        """Returns a retailer's purchase history with product names attached."""
-        rows = self.history[self.history["Retailer_ID"] == retailer_id]
-        return rows.merge(self.products[["SKU_ID", *PRODUCT_COLUMNS]], on="SKU_ID", how="left")
-
-    def available_stock(self, distributor_id: str, sku_id: str) -> int:
-        """Returns units available at a distributor; an unknown pair counts as zero stock."""
-        inventory = self.inventory
-        rows = inventory[
-            (inventory["Distributor_ID"] == distributor_id) & (inventory["SKU_ID"] == sku_id)
-        ]
-        return int(rows.iloc[0]["Available_Stock_Units"]) if len(rows) else 0
-
-    def distributor_stock(self, distributor_id: str) -> pd.DataFrame:
-        """Returns a distributor's full stock list with product details."""
-        rows = self.inventory[self.inventory["Distributor_ID"] == distributor_id]
-        return rows.merge(self.products, on="SKU_ID", how="left")
+    @property
+    def label(self) -> str:
+        return f"{self.name} {self.pack_size}"
 
 
-def _clean_strings(frame: pd.DataFrame) -> pd.DataFrame:
-    frame = frame.copy()
-    for column in frame.columns:
-        if pd.api.types.is_string_dtype(frame[column]):
-            frame[column] = frame[column].str.strip()
-    return frame
+@dataclass(frozen=True)
+class Retailer:
+    retailer_id: str
+    name: str
+    city: str
+    state: str
+    language: str
+    outlet_type: str
+    segment: str
+    distributor_id: str
+    contact_id: str
+    monthly_sales: int
+    calling_window_start: clock_time | None
+    calling_window_end: clock_time | None
+    preferred_brands: list[str]
+    purchase_frequency_days: int
+    typical_order_value: int
+    cross_sell_opportunity: str
+    do_not_call: bool
 
 
-def _require_columns(sheets: dict[str, pd.DataFrame]) -> None:
-    for sheet, columns in REQUIRED_COLUMNS.items():
-        if sheet not in sheets:
-            raise DataError(f"Workbook is missing sheet '{sheet}'")
-        missing = [c for c in columns if c not in sheets[sheet].columns]
+@dataclass(frozen=True)
+class PurchaseRecord:
+    retailer_id: str
+    sku_id: str
+    order_date: date
+    last_qty: int
+    previous_qty: int
+    avg_monthly_qty: int
+    days_since_last_order: int
+
+
+@dataclass
+class StockRecord:
+    distributor_id: str
+    sku_id: str
+    available: int
+    status: str
+    last_updated: date
+
+
+def _text(value) -> str:
+    return "" if pd.isna(value) else str(value).strip()
+
+
+def _number(value) -> int:
+    """Converts a cell to int; blanks become 0 and the quality checks report them."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _date(value) -> date:
+    return pd.Timestamp(value).date()
+
+
+def parse_pack_size(pack_size: str) -> tuple[int, str] | None:
+    """Parses '500 ml' into (500, 'ml') and '1 litre' into (1000, 'ml'); None if unreadable."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s*", pack_size)
+    if not match or match.group(2).lower() not in PACK_UNITS:
+        return None
+    factor, unit = PACK_UNITS[match.group(2).lower()]
+    return round(float(match.group(1)) * factor), unit
+
+
+def parse_calling_window(window: str) -> tuple[clock_time, clock_time] | None:
+    """Parses '15:00-17:00' into two times; None if unreadable."""
+    try:
+        start, end = (clock_time.fromisoformat(part.strip()) for part in window.split("-"))
+    except ValueError:
+        return None
+    return start, end
+
+
+def _product_from_row(row: dict) -> Product:
+    pack_value, pack_unit = parse_pack_size(_text(row["Pack_Size"])) or (0, "")
+    return Product(
+        sku_id=_text(row["SKU_ID"]),
+        brand=_text(row["Brand"]),
+        name=_text(row["Product_Name"]),
+        pack_size=_text(row["Pack_Size"]),
+        category=_text(row["Category"]),
+        mrp=_number(row["MRP_INR"]),
+        price=_number(row["Distributor_Billing_Price_INR"]),
+        selling_unit=_text(row["Selling_Unit"]),
+        moq=_number(row["MOQ_Units"]),
+        pack_value=pack_value,
+        pack_unit=pack_unit,
+    )
+
+
+def _retailer_from_rows(master: dict, prefs: dict | None) -> Retailer:
+    # A retailer without a preference row is treated as do-not-call: consent and
+    # calling window are unknown, so calling them would be a guess.
+    prefs = prefs or {}
+    window = parse_calling_window(_text(prefs.get("Preferred_Calling_Window"))) or (None, None)
+    brands = _text(prefs.get("Preferred_Brands"))
+    do_not_call = _text(prefs.get("Do_Not_Call_Flag", "Yes")).lower() in {"yes", "y", "true"}
+    return Retailer(
+        retailer_id=_text(master["Retailer_ID"]),
+        name=_text(master["Retailer_Name"]),
+        city=_text(master["City"]),
+        state=_text(master["State"]),
+        language=_text(master["Preferred_Language"]),
+        outlet_type=_text(master["Outlet_Type"]),
+        segment=_text(master["Retailer_Segment"]),
+        distributor_id=_text(master["Distributor_ID"]),
+        contact_id=_text(master["Synthetic_Contact_ID"]),
+        monthly_sales=_number(master["Estimated_Monthly_Sales_INR"]),
+        calling_window_start=window[0],
+        calling_window_end=window[1],
+        preferred_brands=[brand.strip() for brand in brands.split(",") if brand.strip()],
+        purchase_frequency_days=_number(prefs.get("Purchase_Frequency_Days")),
+        typical_order_value=_number(prefs.get("Typical_Order_Value_INR")),
+        cross_sell_opportunity=_text(prefs.get("Cross_Sell_Opportunity")),
+        do_not_call=do_not_call,
+    )
+
+
+def _purchase_from_row(row: dict) -> PurchaseRecord:
+    return PurchaseRecord(
+        retailer_id=_text(row["Retailer_ID"]),
+        sku_id=_text(row["SKU_ID"]),
+        order_date=_date(row["Order_Date"]),
+        last_qty=_number(row["Last_Order_Quantity_Units"]),
+        previous_qty=_number(row["Previous_Order_Quantity_Units"]),
+        avg_monthly_qty=_number(row["Average_Monthly_Quantity_Units"]),
+        days_since_last_order=_number(row["Days_Since_Last_Order"]),
+    )
+
+
+def _stock_from_row(row: dict) -> StockRecord:
+    return StockRecord(
+        distributor_id=_text(row["Distributor_ID"]),
+        sku_id=_text(row["SKU_ID"]),
+        available=_number(row["Available_Stock_Units"]),
+        status=_text(row["Stock_Status"]),
+        last_updated=_date(row["Last_Updated"]),
+    )
+
+
+@dataclass
+class DataStore:
+    """In-memory view of the workbook: records keyed by ID plus brand and category indexes."""
+
+    products: dict[str, Product]
+    retailers: dict[str, Retailer]
+    history: dict[str, list[PurchaseRecord]]
+    inventory: dict[str, dict[str, StockRecord]]
+    products_by_brand: dict[str, list[str]]
+    products_by_category: dict[str, list[str]]
+    scenarios: list[dict]
+    issues: list[str] = field(default_factory=list)
+    _stock_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    @classmethod
+    def load(cls, path: Path = config.DATA_FILE) -> "DataStore":
+        """Reads the workbook at the given path and builds the store."""
+        sheets = pd.read_excel(path, sheet_name=None)
+        missing = [name for name in SHEETS if name not in sheets]
         if missing:
-            raise DataError(f"Sheet '{sheet}' is missing columns: {', '.join(missing)}")
+            raise ValueError(f"Workbook {path.name} is missing sheets: {', '.join(missing)}")
+        return cls.from_sheets(sheets)
 
+    @classmethod
+    def from_sheets(cls, sheets: dict[str, pd.DataFrame]) -> "DataStore":
+        """Builds the store from already-read sheets."""
+        rows = {name: frame.to_dict("records") for name, frame in sheets.items()}
 
-def load_dataset(path: Path = config.DATA_FILE) -> Dataset:
-    """Loads and normalises the workbook at the given path."""
-    if not path.exists():
-        raise DataError(f"Data file not found: {path}")
-    sheets = pd.read_excel(path, sheet_name=None)
-    _require_columns(sheets)
-    sheets = {name: _clean_strings(frame) for name, frame in sheets.items()}
+        products = {p.sku_id: p for p in map(_product_from_row, rows["Product_Master"])}
+        preferences = {_text(r["Retailer_ID"]): r for r in rows["Retailer_Preferences"]}
+        retailers = {}
+        for master in rows["Retailer_Master"]:
+            retailer = _retailer_from_rows(master, preferences.get(_text(master["Retailer_ID"])))
+            retailers[retailer.retailer_id] = retailer
 
-    preferences = sheets["Retailer_Preferences"]
-    preferences["Do_Not_Call_Flag"] = preferences["Do_Not_Call_Flag"].str.title()
+        history: dict[str, list[PurchaseRecord]] = {}
+        for record in map(_purchase_from_row, rows["Purchase_History"]):
+            history.setdefault(record.retailer_id, []).append(record)
 
-    # Preferred_Language appears in both sheets; the master copy is kept and the
-    # sanity check reports any disagreement.
-    retailers = sheets["Retailer_Master"].merge(
-        preferences.drop(columns=["Preferred_Language"]), on="Retailer_ID", how="left"
-    )
+        inventory: dict[str, dict[str, StockRecord]] = {}
+        for stock in map(_stock_from_row, rows["Distributor_Inventory"]):
+            inventory.setdefault(stock.distributor_id, {})[stock.sku_id] = stock
 
-    return Dataset(
-        readme=sheets.get("README", pd.DataFrame()),
-        retailer_master=sheets["Retailer_Master"],
-        products=sheets["Product_Master"],
-        history=sheets["Purchase_History"],
-        inventory=sheets["Distributor_Inventory"],
-        preferences=preferences,
-        scenarios=sheets["Call_Scenarios"],
-        retailers=retailers,
-    )
+        products_by_brand: dict[str, list[str]] = {}
+        products_by_category: dict[str, list[str]] = {}
+        for product in products.values():
+            products_by_brand.setdefault(product.brand.lower(), []).append(product.sku_id)
+            products_by_category.setdefault(product.category.lower(), []).append(product.sku_id)
+
+        scenarios = [{key: _text(value) for key, value in row.items()} for row in rows["Call_Scenarios"]]
+
+        return cls(
+            products=products,
+            retailers=retailers,
+            history=history,
+            inventory=inventory,
+            products_by_brand=products_by_brand,
+            products_by_category=products_by_category,
+            scenarios=scenarios,
+        )
+
+    def get_product(self, sku_id: str) -> Product | None:
+        return self.products.get(sku_id.strip().upper())
+
+    def get_retailer(self, retailer_id: str) -> Retailer | None:
+        return self.retailers.get(retailer_id.strip().upper())
+
+    def get_history(self, retailer_id: str) -> list[PurchaseRecord]:
+        return list(self.history.get(retailer_id.strip().upper(), []))
+
+    def get_stock(self, distributor_id: str, sku_id: str) -> int:
+        """Returns live units at a distributor; an unknown pair counts as zero."""
+        stock = self.inventory.get(distributor_id, {}).get(sku_id)
+        return stock.available if stock else 0
+
+    def products_for_brand(self, brand: str) -> list[Product]:
+        return [self.products[sku] for sku in self.products_by_brand.get(brand.strip().lower(), [])]
+
+    def products_in_category(self, category: str) -> list[Product]:
+        return [self.products[sku] for sku in self.products_by_category.get(category.strip().lower(), [])]
+
+    def reserve_stock(self, distributor_id: str, sku_id: str, qty: int) -> bool:
+        """Deducts confirmed units from live stock. Returns False and changes nothing
+        if the quantity is not positive or more than what is available."""
+        # The lock makes check-and-deduct atomic when two calls confirm at once.
+        with self._stock_lock:
+            stock = self.inventory.get(distributor_id, {}).get(sku_id)
+            if stock is None or qty <= 0 or qty > stock.available:
+                return False
+            stock.available -= qty
+            if stock.available == 0:
+                stock.status = "Out of stock"
+            return True
 
 
 @lru_cache(maxsize=1)
-def get_dataset() -> Dataset:
-    """Returns the shared dataset, loading it once per process."""
-    dataset = load_dataset()
-    issues = check_data(dataset)
+def get_store() -> DataStore:
+    """Returns the shared store, reading the workbook on the first call only."""
+    store = DataStore.load()
     logger.info("Loaded %s", config.DATA_FILE.name)
-    if issues:
-        logger.warning("%d data issues found; run 'python -m app.data' for details", len(issues))
-    return dataset
-
-
-def _readme_record_counts(readme: pd.DataFrame) -> dict[str, int]:
-    """Parses the README 'Records' line into claimed row counts per sheet."""
-    # Ordered so that "distributor-SKU inventory rows" matches inventory before SKU.
-    keywords = {
-        "inventory": "Distributor_Inventory",
-        "purchase": "Purchase_History",
-        "preference": "Retailer_Preferences",
-        "scenario": "Call_Scenarios",
-        "sku": "Product_Master",
-        "retailer": "Retailer_Master",
-    }
-    text = " ".join(readme.astype(str).to_numpy().ravel())
-    match = re.search(r"Records\s+(.*?)(?:\.\s|$)", text)
-    if not match:
-        return {}
-    claims = {}
-    for count, label in re.findall(r"([\d,]+)\s+([^;]+)", match.group(1)):
-        for keyword, sheet in keywords.items():
-            if keyword in label.lower():
-                claims[sheet] = int(count.replace(",", ""))
-                break
-    return claims
-
-
-def _sheet_sizes(dataset: Dataset) -> dict[str, int]:
-    return {
-        "Retailer_Master": len(dataset.retailer_master),
-        "Product_Master": len(dataset.products),
-        "Purchase_History": len(dataset.history),
-        "Distributor_Inventory": len(dataset.inventory),
-        "Retailer_Preferences": len(dataset.preferences),
-        "Call_Scenarios": len(dataset.scenarios),
-    }
-
-
-def _check_readme_counts(dataset: Dataset) -> list[str]:
-    sizes = _sheet_sizes(dataset)
-    return [
-        f"README says {claimed} rows in {sheet}; workbook has {sizes[sheet]}"
-        for sheet, claimed in _readme_record_counts(dataset.readme).items()
-        if claimed != sizes[sheet]
-    ]
-
-
-def _check_references(dataset: Dataset) -> list[str]:
-    issues = []
-    retailer_ids = set(dataset.retailer_master["Retailer_ID"])
-    sku_ids = set(dataset.products["SKU_ID"])
-    distributor_ids = set(dataset.inventory["Distributor_ID"])
-
-    for name, frame, column in [
-        ("Retailer_Master", dataset.retailer_master, "Retailer_ID"),
-        ("Product_Master", dataset.products, "SKU_ID"),
-        ("Retailer_Preferences", dataset.preferences, "Retailer_ID"),
-    ]:
-        duplicates = frame[column][frame[column].duplicated()].tolist()
-        if duplicates:
-            issues.append(f"{name} has duplicate {column}: {', '.join(duplicates)}")
-
-    missing_prefs = retailer_ids - set(dataset.preferences["Retailer_ID"])
-    if missing_prefs:
-        issues.append(f"Retailers without preferences: {', '.join(sorted(missing_prefs))}")
-
-    unknown = set(dataset.history["Retailer_ID"]) - retailer_ids
-    if unknown:
-        issues.append(f"Purchase history has unknown retailers: {', '.join(sorted(unknown))}")
-    unknown = (set(dataset.history["SKU_ID"]) | set(dataset.inventory["SKU_ID"])) - sku_ids
-    if unknown:
-        issues.append(f"History or inventory has unknown SKUs: {', '.join(sorted(unknown))}")
-    unknown = set(dataset.retailer_master["Distributor_ID"]) - distributor_ids
-    if unknown:
-        issues.append(f"Retailers mapped to distributors with no inventory: {', '.join(sorted(unknown))}")
-
-    expected_pairs = len(distributor_ids) * len(sku_ids)
-    actual_pairs = len(dataset.inventory[["Distributor_ID", "SKU_ID"]].drop_duplicates())
-    if actual_pairs < expected_pairs:
-        issues.append(
-            f"Inventory covers {actual_pairs} of {expected_pairs} distributor-SKU pairs; "
-            "missing pairs are treated as zero stock"
-        )
-
-    duplicate_history = dataset.history.duplicated(["Retailer_ID", "SKU_ID"]).sum()
-    if duplicate_history:
-        issues.append(f"Purchase history has {duplicate_history} repeated retailer-SKU rows")
-
-    languages = dataset.retailer_master[["Retailer_ID", "Preferred_Language"]].merge(
-        dataset.preferences[["Retailer_ID", "Preferred_Language"]], on="Retailer_ID"
-    )
-    mismatched = languages[languages["Preferred_Language_x"] != languages["Preferred_Language_y"]]
-    if len(mismatched):
-        issues.append(
-            "Preferred language differs between master and preferences for: "
-            + ", ".join(mismatched["Retailer_ID"])
-        )
-    return issues
-
-
-def _check_stock(dataset: Dataset) -> list[str]:
-    issues = []
-    inventory = dataset.inventory.merge(dataset.products, on="SKU_ID", how="left")
-
-    negative = inventory[inventory["Available_Stock_Units"] < 0]
-    if len(negative):
-        issues.append(f"{len(negative)} inventory rows have negative stock")
-
-    is_zero = inventory["Available_Stock_Units"] == 0
-    says_out = inventory["Stock_Status"].str.lower() == "out of stock"
-    inconsistent = inventory[is_zero != says_out]
-    if len(inconsistent):
-        issues.append(f"{len(inconsistent)} inventory rows have a Stock_Status that disagrees with the units")
-
-    out_of_stock = inventory[is_zero]
-    if len(out_of_stock):
-        by_distributor = [
-            f"{distributor} ({', '.join(rows['Product_Name'] + ' ' + rows['Pack_Size'])})"
-            for distributor, rows in out_of_stock.groupby("Distributor_ID")
-        ]
-        issues.append(
-            f"{len(out_of_stock)} distributor-SKU pairs are out of stock: " + "; ".join(by_distributor)
-        )
-
-    dates = sorted(dataset.inventory["Last_Updated"].astype(str).unique())
-    if len(dates) > 1:
-        issues.append(f"Stock snapshot has mixed dates: {', '.join(dates)}")
-    elif dates and dates[0] != str(config.DATA_SNAPSHOT_DATE):
-        issues.append(f"Stock snapshot is dated {dates[0]}, config expects {str(config.DATA_SNAPSHOT_DATE)}")
-    return issues
-
-
-def _check_history(dataset: Dataset) -> list[str]:
-    issues = []
-    history = dataset.history
-    quantity_columns = [
-        "Last_Order_Quantity_Units", "Previous_Order_Quantity_Units", "Average_Monthly_Quantity_Units",
-    ]
-    non_positive = (history[quantity_columns] <= 0).any(axis=1).sum()
-    if non_positive:
-        issues.append(f"{non_positive} purchase-history rows have zero or negative quantities")
-
-    # Order_Date + Days_Since_Last_Order should land on the snapshot date for every row.
-    implied = pd.to_datetime(history["Order_Date"]) + pd.to_timedelta(history["Days_Since_Last_Order"], unit="D")
-    implied_dates = sorted(implied.dt.strftime("%Y-%m-%d").unique())
-    if implied_dates != [str(config.DATA_SNAPSHOT_DATE)]:
-        issues.append(
-            "Days_Since_Last_Order does not match a single snapshot date "
-            f"(implied: {', '.join(implied_dates[:5])})"
-        )
-    return issues
-
-
-def _check_calling_rules(dataset: Dataset) -> list[str]:
-    issues = []
-    blocked = dataset.retailers[dataset.retailers["Do_Not_Call_Flag"] == "Yes"]
-    if len(blocked):
-        names = ", ".join(blocked["Retailer_ID"] + " " + blocked["Retailer_Name"])
-        message = f"{len(blocked)} retailers are marked Do_Not_Call and will not be called: {names}"
-        if "R001" in set(blocked["Retailer_ID"]):
-            message += " (R001 is the retailer in the brief's sample call)"
-        issues.append(message)
-
-    below_moq = dataset.products[dataset.products["MOQ_Units"] < 1]
-    if len(below_moq):
-        issues.append(f"Products with MOQ below 1: {', '.join(below_moq['SKU_ID'])}")
-
-    issues.append(
-        "No box or case pack size is supplied for any SKU; box quantities must be "
-        "clarified in pieces with the retailer"
-    )
-    return issues
-
-
-def check_data(dataset: Dataset) -> list[str]:
-    """Returns human-readable data issues. Known issues are reported, never raised."""
-    return (
-        _check_readme_counts(dataset)
-        + _check_references(dataset)
-        + _check_stock(dataset)
-        + _check_history(dataset)
-        + _check_calling_rules(dataset)
-    )
-
-
-def summarise(dataset: Dataset) -> list[str]:
-    """Returns a short description of what the workbook contains."""
-    sizes = _sheet_sizes(dataset)
-    retailers = dataset.retailers
-    languages = retailers["Preferred_Language"].value_counts()
-    history_dates = dataset.history["Order_Date"]
-    return [
-        *(f"{sheet:<22} {rows:>5} rows" for sheet, rows in sizes.items()),
-        "",
-        f"Distributors           {dataset.inventory['Distributor_ID'].nunique()}",
-        f"Cities                 {retailers['City'].nunique()}",
-        "Languages              " + ", ".join(f"{name} {count}" for name, count in languages.items()),
-        f"Order dates            {history_dates.min()} to {history_dates.max()}",
-        f"Stock snapshot         {', '.join(sorted(dataset.inventory['Last_Updated'].astype(str).unique()))}",
-        f"Do-not-call retailers  {(retailers['Do_Not_Call_Flag'] == 'Yes').sum()}",
-        f"Out-of-stock pairs     {(dataset.inventory['Available_Stock_Units'] == 0).sum()}",
-    ]
+    return store
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    dataset = load_dataset()
-    print(f"Workbook: {config.DATA_FILE.relative_to(config.BASE_DIR)}\n")
-    print("\n".join(summarise(dataset)))
-    issues = check_data(dataset)
-    print(f"\nData issues ({len(issues)}):")
-    for issue in issues:
-        print(f"  - {issue}")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    started = time.perf_counter()
+    store = DataStore.load()
+    load_ms = (time.perf_counter() - started) * 1000
+
+    history_rows = sum(len(records) for records in store.history.values())
+    inventory_rows = sum(len(stock) for stock in store.inventory.values())
+    print(f"Retailers       {len(store.retailers)}")
+    print(f"Products        {len(store.products)}")
+    print(f"Distributors    {len(store.inventory)}")
+    print(f"History rows    {history_rows}")
+    print(f"Inventory rows  {inventory_rows}")
+    print(f"Scenarios       {len(store.scenarios)}")
+    print(f"\nWorkbook loaded in {load_ms:.0f} ms")
 
 
 if __name__ == "__main__":

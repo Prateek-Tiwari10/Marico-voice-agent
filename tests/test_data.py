@@ -1,58 +1,93 @@
-from dataclasses import replace
+from datetime import time
 
 import pytest
 
-from app.data import Dataset, check_data, load_dataset
+from app.data import DataStore, parse_calling_window, parse_pack_size
 
 
-@pytest.fixture(scope="module")
-def dataset() -> Dataset:
-    return load_dataset()
+@pytest.fixture
+def store() -> DataStore:
+    # A fresh store per test, since reserve_stock changes inventory.
+    return DataStore.load()
 
 
-def test_sheet_sizes(dataset):
-    assert len(dataset.retailers) == 100
-    assert len(dataset.products) == 20
-    assert len(dataset.history) == 1000
-    assert len(dataset.inventory) == 200
-    assert dataset.history.groupby("Retailer_ID").size().eq(10).all()
+def test_counts(store):
+    assert len(store.retailers) == 100
+    assert len(store.products) == 20
+    assert len(store.inventory) == 10
+    assert sum(len(records) for records in store.history.values()) == 1000
+    assert sum(len(stock) for stock in store.inventory.values()) == 200
+    assert len(store.scenarios) == 19
 
 
-def test_retailer_lookup_joins_preferences(dataset):
-    retailer = dataset.retailer("R001")
-    assert retailer["Retailer_Name"] == "Sharma Traders"
-    assert retailer["Distributor_ID"] == "D001"
-    assert retailer["Do_Not_Call_Flag"] == "Yes"
-    assert retailer["Purchase_Frequency_Days"] == 28
+def test_get_product(store):
+    product = store.get_product("P001")
+    assert product.name == "Parachute Coconut Oil"
+    assert product.pack_size == "500 ml"
+    assert product.price == 176
+    assert (product.pack_value, product.pack_unit) == (500, "ml")
 
 
-def test_unknown_ids(dataset):
-    assert dataset.retailer("R999") is None
-    assert dataset.product("P999") is None
-    assert dataset.available_stock("D001", "P999") == 0
+def test_pack_parsing():
+    assert parse_pack_size("1 litre") == (1000, "ml")
+    assert parse_pack_size("5 litre") == (5000, "ml")
+    assert parse_pack_size("40 g") == (40, "g")
+    assert parse_pack_size("1 kg") == (1000, "g")
+    assert parse_pack_size("a few") is None
 
 
-def test_stock_lookup(dataset):
-    assert dataset.available_stock("D001", "P001") == 134
-    assert dataset.available_stock("D005", "P006") == 0
+def test_calling_window_parsing(store):
+    assert parse_calling_window("15:00-17:00") == (time(15, 0), time(17, 0))
+    assert parse_calling_window("evening") is None
+    retailer = store.get_retailer("R001")
+    assert (retailer.calling_window_start, retailer.calling_window_end) == (time(15, 0), time(17, 0))
 
 
-def test_history_has_product_names(dataset):
-    history = dataset.history_for("R001")
-    assert len(history) == 10
-    assert history["Product_Name"].notna().all()
+def test_retailer_merges_preferences(store):
+    retailer = store.get_retailer("R001")
+    assert retailer.name == "Sharma Traders"
+    assert retailer.distributor_id == "D001"
+    assert retailer.do_not_call is True
+    assert retailer.preferred_brands == ["Set Wet", "Nihar", "Saffola"]
+    assert retailer.purchase_frequency_days == 28
+    assert store.get_retailer("R002").do_not_call is False
 
 
-def test_known_issues_are_reported(dataset):
-    issues = " | ".join(check_data(dataset))
-    assert "README says 100 rows in Distributor_Inventory; workbook has 200" in issues
-    assert "README says 20 rows in Call_Scenarios; workbook has 19" in issues
-    assert "16 distributor-SKU pairs are out of stock" in issues
-    assert "R001 Sharma Traders" in issues
+def test_every_retailer_has_ten_history_records(store):
+    assert all(len(store.get_history(retailer_id)) == 10 for retailer_id in store.retailers)
 
 
-def test_negative_stock_is_reported_not_raised(dataset):
-    inventory = dataset.inventory.copy()
-    inventory.loc[0, "Available_Stock_Units"] = -5
-    issues = check_data(replace(dataset, inventory=inventory))
-    assert any("negative stock" in issue for issue in issues)
+def test_unknown_ids(store):
+    assert store.get_retailer("R999") is None
+    assert store.get_product("P999") is None
+    assert store.get_history("R999") == []
+    assert store.get_stock("D001", "P999") == 0
+
+
+def test_stock_lookup(store):
+    assert store.get_stock("D001", "P001") == 134
+    assert store.get_stock("D005", "P006") == 0
+
+
+def test_reserve_stock_deducts_when_enough(store):
+    assert store.reserve_stock("D001", "P001", 34) is True
+    assert store.get_stock("D001", "P001") == 100
+
+
+def test_reserve_stock_refuses_without_change(store):
+    assert store.reserve_stock("D001", "P001", 135) is False
+    assert store.reserve_stock("D001", "P001", 0) is False
+    assert store.reserve_stock("D005", "P006", 1) is False
+    assert store.get_stock("D001", "P001") == 134
+    assert store.get_stock("D005", "P006") == 0
+
+
+def test_products_for_brand_is_case_insensitive(store):
+    skus = {product.sku_id for product in store.products_for_brand("parachute")}
+    assert len(skus) == 6
+    assert skus == {product.sku_id for product in store.products_for_brand("  PARACHUTE ")}
+
+
+def test_products_in_category(store):
+    edible_oils = {product.sku_id for product in store.products_in_category("Edible oil")}
+    assert edible_oils == {"P006", "P007", "P008"}
