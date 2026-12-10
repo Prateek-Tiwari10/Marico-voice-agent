@@ -66,6 +66,9 @@ LLM_MODELS = {
 }
 LLM_MODEL = os.getenv("LLM_MODEL", LLM_MODELS.get(LLM_PROVIDER, LLM_MODELS["groq"])[0])
 LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", LLM_MODELS.get(LLM_PROVIDER, LLM_MODELS["groq"])[1])
+# If the chosen provider fails on both its models, the other provider's models are tried when
+# its key is set. A provider that reports no credit or a bad key is skipped for this long.
+LLM_PROVIDER_COOLDOWN_SECONDS = 600
 LLM_TIMEOUT_SECONDS = 15
 LLM_REASONING_EFFORT = "low"
 LLM_MAX_HISTORY_MESSAGES = 12
