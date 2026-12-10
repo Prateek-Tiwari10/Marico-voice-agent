@@ -43,7 +43,7 @@ prefetched `CallContext`.
 - Streaming both ways over WebSockets: partial transcripts during speech, voice activity
   detection for end of turn, TTS streamed sentence by sentence so the first words play
   within a few hundred milliseconds. Barge-in stops playback, as on the call page today.
-- The filler clips ("ek minute dijiye") are prepared once per language and played from
+- The filler clips ("हम्म", "एक second") are prepared once per language and played from
   the worker, as now.
 
 ### 4. Inventory and order systems
