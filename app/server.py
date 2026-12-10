@@ -32,6 +32,8 @@ sessions: dict[str, CallSession] = {}
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # On a fresh host the outputs folder does not exist yet.
+    config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     store = get_store()
     for issue in store.issues:
         logger.info("Data: %s", issue)
@@ -231,3 +233,9 @@ def end_call(call_id: str) -> dict:
 
 
 app.mount("/", StaticFiles(directory=config.BASE_DIR / "web", html=True), name="web")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=config.PORT)

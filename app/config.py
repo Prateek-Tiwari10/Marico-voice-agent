@@ -17,6 +17,9 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
 
+# Hosting platforms such as Render set PORT; locally the server uses 8000.
+PORT = int(os.getenv("PORT", "8000"))
+
 # The date the synthetic data refers to. Days_Since_Last_Order and stock levels are
 # relative to this date, so they are used as given rather than recomputed from today.
 DATA_SNAPSHOT_DATE = date(2026, 11, 20)
