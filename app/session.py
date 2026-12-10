@@ -55,6 +55,14 @@ class CallSession:
     def retailer(self):
         return self.ctx.retailer
 
+    def product_names(self) -> list[str]:
+        """Products this retailer has bought, is due for, or is offered on this call."""
+        products = self.ctx.products
+        skus = [record.sku_id for record in self.ctx.history] + [item.sku_id for item in self.recs.replenish]
+        if self.recs.suggestion:
+            skus.append(self.recs.suggestion.sku_id)
+        return list(dict.fromkeys(products[sku].name for sku in skus if sku in products))
+
     def add_turn(self, speaker: str, text: str, language: str | None = None) -> None:
         language = language or self.language
         if speaker == "retailer":

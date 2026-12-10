@@ -23,7 +23,7 @@ from app.llm import LLMError
 from app.planner import build_call_plan, due_score, window_status
 from app.recommender import build_recommendations
 from app.session import CallSession
-from app.voice import VoiceError, choose_tts_language, synthesize, transcribe
+from app.voice import VoiceError, call_terms, choose_tts_language, synthesize, transcribe
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +221,7 @@ def call_turn(call_id: str, audio: UploadFile = File(...), duration_ms: int | No
         raise HTTPException(status_code=409, detail="The call has ended")
     transcript = transcribe(
         audio.file.read(), audio.filename or "turn.webm", duration_s=duration_ms / 1000 if duration_ms else None,
+        keyterms=call_terms(session.product_names()),
     )
     if not transcript.text and (duration_ms or 0) < config.NOISE_CLIP_MS:
         # A short clip with no words is background noise, not the retailer: keep listening.
