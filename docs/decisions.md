@@ -71,15 +71,18 @@ Each choice lists the reason, the alternatives considered and why they were not 
 - **Alternatives:** streaming STT and TTS over WebSockets from the start.
 - **Why not:** more moving parts before the conversation itself is proven.
 
-## LLM: Groq gpt-oss-120b by default, OpenAI as a switch
+## LLM: OpenAI gpt-4.1-mini, Groq gpt-oss-120b as a switch
 
-- **Reason:** a phone turn needs a fast model with reliable tool calling. Groq serves
-  gpt-oss-120b in ~0.6 s per request with an OpenAI-compatible API. `LLM_PROVIDER=openai`
-  switches to OpenAI gpt-4.1-mini with no other code change; each provider has a fallback
-  model that is tried once if the first request fails.
-- **Why the switch exists:** Groq's free tier allows 8,000 tokens a minute, and one agent turn
-  sends two or three requests of ~2.5k tokens, so a free key throttles to about one turn a
-  minute. A paid Groq tier or OpenAI removes that limit; the scenario runs and demo use OpenAI.
+- **Reason:** a phone turn needs reliable tool calls and natural Hinglish. gpt-4.1-mini
+  passed all 19 test scenarios and the live demo runs on it. At $0.40 input and $1.60 output
+  per million tokens it costs about ₹1.5 per call.
+- **Why Groq is still there:** Groq serves gpt-oss-120b in ~0.6 s per request, faster than
+  OpenAI, with the same API shape. But its free tier allows 8,000 tokens a minute, and one
+  agent turn sends two or three requests of ~2.5k tokens, so a free key throttles to about
+  one turn a minute and stalls a live call. On a paid tier it is a good option.
+- **Switching is one setting:** `LLM_PROVIDER=openai` or `groq`, with no other code change.
+  Each provider has a fallback model (gpt-4o-mini, gpt-oss-20b) that is tried once if the
+  first request fails.
 - **Alternatives:** larger hosted frontier models; a self-hosted open model.
 - **Why not:** larger models are slower and several times the cost per turn for short,
   tool-driven replies; self-hosting adds GPU infrastructure a prototype does not need.

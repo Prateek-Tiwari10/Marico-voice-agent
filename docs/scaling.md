@@ -111,11 +111,11 @@ Assumptions for a 2.5-minute call with ~8 retailer turns:
 | Telephony (~2.5 min outbound) | ₹1.5-2.5 |
 | Speech-to-text (~1.5 min of retailer audio) | ₹0.5-1 |
 | Text-to-speech (~1 min of agent audio, ~800 characters) | ₹0.5-1 |
-| LLM (~20 requests × ~3k tokens, with caching) | ₹0.5-2 |
+| LLM: gpt-4.1-mini, ~20 requests × ~3k tokens ($0.40 / $1.60 per million in / out) | ₹1-2.5 (≈ ₹1.5 with caching) |
 | Infrastructure and storage | ₹0.2 |
-| **Per call** | **≈ ₹3-6** |
+| **Per call** | **≈ ₹4-7** |
 
-At 30% conversion that is about ₹10-20 per order. At 5 lakh calls a day, about ₹15-30
+At 30% conversion that is about ₹13-23 per order. At 5 lakh calls a day, about ₹20-35
 lakh a day, to be compared with the telecalling team that would otherwise make these calls.
 
 ## Build vs buy
