@@ -59,6 +59,14 @@ SAFETY_NETS = [
 # A plain "yes, it's me" at the identity check. Any negation sends it to the model instead.
 IDENTITY_YES = re.compile(r"main hi|mai hi|bol raha|bol rahi|haan|han ji|ji haan|\byes\b|speaking|it'?s me|"
                           r"मैं ही|बोल रहा|बोल रही|हाँ|हां", re.I)
+# "Same order repeat kar do", "wahi order", "पिछला ऑर्डर": the last order again.
+REPEAT_ORDER = re.compile(r"same\s+order|order\s+repeat|repeat\s+(?:kar|kr|order|it)|(?:wahi|vahi)\s+order\s+(?:bhej|de|kar)|"
+                          r"(?:pichh?la|last)\s+order\s+(?:hi\s+)?(?:bhej|de|repeat|dobara|wala|jaisa)|same\s+as\s+last|"
+                          r"(?:वही|पिछला)\s+(?:ऑर्डर|आर्डर)\s+(?:ही\s+)?(?:भेज|दे|रिपीट|दोबारा)|(?:ऑर्डर|आर्डर)\s+रिपीट|"
+                          r"सेम\s+(?:ऑर्डर|आर्डर)", re.I)
+# A complaint about the last order is never a request to repeat it.
+COMPLAINT_WORDS = re.compile(r"galat|kam\s+aay|nahi\s+aay|nahin\s+aay|complaint|kharab|damage|wrong|"
+                             r"गलत|कम\s+आ|नहीं\s+आ|शिकायत|खराब", re.I)
 IDENTITY_NO = re.compile(r"nahi|nahin|nai\b|kaun|galat|wrong|\bnot\b|\bno\b|नहीं|गलत|कौन", re.I)
 
 
@@ -209,6 +217,22 @@ def respond(session: CallSession, retailer_text: str, language_said: str | None 
         # A clear confirmation is recorded in code, so the call never stalls at the identity step.
         run_tool(session, "verify_retailer", '{"confirmed": true}')
         used_tools.append("verify_retailer")
+    elif session.identity_verified and REPEAT_ORDER.search(retailer_text) and not COMPLAINT_WORDS.search(retailer_text):
+        # "Same order repeat": last time's lines go into the order in code, so the model only has
+        # to apply the changes the retailer named.
+        result = run_tool(session, "repeat_last_order", "{}")
+        used_tools.append("repeat_last_order")
+        note = (f"The retailer asked to repeat the last order. Already added in code: {', '.join(result['added']) or 'nothing new'}. "
+                "Confirm that in one short sentence. Apply only the changes the retailer named in the same "
+                "sentence: update_item for a new count of a product already in the order ('33 ke badle 50' = 50), "
+                "find_product for anything new.")
+        if result["short_of_stock"]:
+            note += (" Not added, short of stock (unless the retailer gave a new count for it, ask if the "
+                     "available number is fine): " + "; ".join(
+                         f"{s['product']}: last time {s['last_qty']}, only {s['stock']} available"
+                         for s in result["short_of_stock"]))
+        note += " A count the retailer said belongs only to the product they said it with; never move it to another."
+        session.messages.append({"role": "system", "content": note})
     for _ in range(config.MAX_TOOL_ROUNDS):
         names = None if session.identity_verified else PRE_VERIFICATION_TOOLS
         reply = chat_with_tools(_messages(session), schemas_for(names))

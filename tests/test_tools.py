@@ -182,3 +182,70 @@ def test_quantity_taken_from_retailer_words_when_missing(store):
     assert result["status"] == "resolved" and result["packs"] == 10
     session.add_turn("retailer", "Parachute 500 ml bhej do")
     assert _tool(session, "find_product", product_text="parachute 500 ml")["packs"] is None
+
+
+def test_instead_of_count_wins():
+    from app.tools import _stated_pieces
+
+    assert _stated_pieces("Livon serum ke 33 ke badle 50 pack kar do") == 50
+    assert _stated_pieces("Livon serum के 33 के बदले 50 कर दो") == 50
+    assert _stated_pieces("15 पैक्स भेज दो") == 15
+    assert _stated_pieces("Parachute 500 ml") is None
+
+
+def test_repeat_order_adds_last_order_in_code(store):
+    from app.agent import REPEAT_ORDER
+    from app.tools import repeat_last_order
+
+    assert REPEAT_ORDER.search("Same order repeat kar do")
+    assert REPEAT_ORDER.search("वही ऑर्डर भेज दो")
+    assert REPEAT_ORDER.search("Pichhla order hi bhej do")
+    assert not REPEAT_ORDER.search("Saffola ke same rahenge")
+    assert not REPEAT_ORDER.search("Pichhla order galat aaya tha")
+    session = CallSession("R069", store)
+    session.identity_verified = True
+    first, second = session.recs.replenish[0], session.recs.replenish[1]
+    reminder = f"Pichhli baar {session.ctx.products[first.sku_id].name} {first.last_qty} aur " \
+               f"{session.ctx.products[second.sku_id].name} {second.last_qty} liye the."
+    session.add_turn("agent", reminder, "hi-IN")
+    result = repeat_last_order(session)
+    in_cart = set(session.cart.lines)
+    short = {s["sku_id"] for s in result["short_of_stock"]}
+    # Only the products just named, each with last time's count or flagged as short of stock.
+    assert in_cart | short == {first.sku_id, second.sku_id}
+    for sku in in_cart:
+        assert session.cart.lines[sku].qty == next(i.last_qty for i in session.recs.replenish if i.sku_id == sku)
+
+
+def test_stt_hints_only_this_retailers_products(store):
+    from app.voice import call_terms
+
+    session = CallSession("R069", store)
+    terms = call_terms(session.product_names())
+    assert "Livon Serum" in terms and "Livon" in terms
+    assert "Parachute Advansed Jasmine" not in terms
+
+
+
+def test_order_read_out_without_the_tool_can_be_confirmed(store):
+    session = _session(store, lambda ctx: len([s for s, n in ctx.stock.items() if n >= 10]) >= 2)
+    skus = [sku for sku, n in session.ctx.stock.items() if n >= 10][:2]
+    for sku in skus:
+        session.cart.add(sku, 5)
+    lines = " aur ".join(f"{line.product} {line.pack_size} ke 5 pieces" for line in session.cart.lines.values())
+    session.add_turn("agent", f"Aapka order: {lines}. Kya yeh sahi hai?", "hi-IN")
+    session.add_turn("retailer", "taaki woh bura na lage", "hi-IN")
+    session.add_turn("agent", "Ji samajh gaya. Kya aap order confirm karte hain?", "hi-IN")
+    session.add_turn("retailer", "haan haan, confirm kar do", "hi-IN")
+    assert _tool(session, "confirm_order")["ok"]
+    assert session.cart.state == "confirmed"
+
+
+def test_spoken_read_back_needs_a_yes(store):
+    session = _session(store, lambda ctx: any(n >= 10 for n in ctx.stock.values()))
+    sku = next(sku for sku, n in session.ctx.stock.items() if n >= 10)
+    session.cart.add(sku, 5)
+    line = next(iter(session.cart.lines.values()))
+    session.add_turn("agent", f"Aapka order: {line.product} ke 5 pieces. Sahi hai?", "hi-IN")
+    session.add_turn("retailer", "nahi ruko, 8 kar do", "hi-IN")
+    assert not _tool(session, "confirm_order")["ok"]

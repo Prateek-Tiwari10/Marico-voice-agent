@@ -54,6 +54,17 @@ def brand_terms() -> list[str]:
     return list(dict.fromkeys(terms))[: config.STT_MAX_KEYTERMS]
 
 
+def call_terms(product_names: list[str]) -> list[str]:
+    """Hints for one call: every brand, plus only the products this retailer buys or is offered.
+    A hint pulls unclear audio towards itself, so a full catalogue list turned "Livon serum"
+    into a product the retailer never mentioned."""
+    brands = list(dict.fromkeys(p.brand for p in get_store().products.values()))
+    terms = brands + list(product_names)
+    if any("Advansed" in name for name in product_names):
+        terms.append("Advansed")
+    return list(dict.fromkeys(terms))[: config.STT_MAX_KEYTERMS]
+
+
 def _is_meaningful(text: str) -> bool:
     # STT returns punctuation such as "।" or "." for silence or noise; that is not speech.
     return any(character.isalnum() for character in text)
@@ -64,6 +75,7 @@ def transcribe(
     filename: str,
     language_hint: str | None = None,
     duration_s: float | None = None,
+    keyterms: list[str] | None = None,
 ) -> Transcript:
     """Transcribes one retailer turn. Empty or noise-only audio returns empty text, never a guess.
 
@@ -75,7 +87,7 @@ def transcribe(
     if not audio_bytes:
         return Transcript(text="", language_code="", language_probability=None, ms=0)
 
-    options = {"model": config.STT_MODEL, "mode": config.STT_MODE, "keyterms": brand_terms()}
+    options = {"model": config.STT_MODEL, "mode": config.STT_MODE, "keyterms": keyterms or brand_terms()}
     if language_hint:
         options["language_code"] = language_hint
 

@@ -164,13 +164,22 @@ def find_product(session: CallSession, product_text: str, quantity=None, unit_sa
     return result
 
 
-# "10 piece", "12 pcs", "15 पीस": a count with an explicit piece word, never a pack size like "500 ml".
-PIECE_COUNT = re.compile(r"(\d+)\s*(?:pieces?|pcs?|piece|nag|packets?|bottles?|पीस|नग)\b", re.I)
+# "10 piece", "12 pcs", "15 पीस", "50 pack": a count with an explicit piece word, never a pack
+# size like "500 ml".
+PIECE_COUNT = re.compile(r"(\d+)\s*(?:pieces?|pcs?|nag|packets?|packs?|bottles?|पीस|नग|पैक(?:्स|ेट)?)(?![a-z])", re.I)
+# "33 ke badle 50", "33 की जगह 50", "50 instead of 33": the new count replaces the old one.
+INSTEAD_OF = re.compile(r"(\d+)\s*(?:ke|ki|के|की)?\s*(?:badle|badale|jagah|बदले|जगह)\s*(\d+)", re.I)
+INSTEAD_OF_EN = re.compile(r"(\d+)\s*instead of\s*\d+", re.I)
 
 
 def _stated_pieces(text: str) -> int | None:
-    """The piece count the retailer said, if they said exactly one."""
-    counts = PIECE_COUNT.findall(text or "")
+    """The piece count the retailer said, if they said exactly one (or one in place of another)."""
+    text = text or ""
+    if len(swaps := INSTEAD_OF.findall(text)) == 1:
+        return int(swaps[0][1])
+    if len(swaps := INSTEAD_OF_EN.findall(text)) == 1:
+        return int(swaps[0])
+    counts = PIECE_COUNT.findall(text)
     return int(counts[0]) if len(counts) == 1 else None
 
 
@@ -246,7 +255,32 @@ def read_back_order(session: CallSession) -> dict:
     return result
 
 
+# "Nahi", "ruko", "badal do": the retailer is not saying yes to the order as read.
+NOT_A_YES = re.compile(r"\bnahi|\bnahin|\bmat\b|ruk|badal|change|galat|\bno\b|नहीं|मत|रुक|बदल|गलत", re.I)
+
+
+def _read_out_loud(session: CallSession) -> bool:
+    """True if one of the agent's last three lines read exactly the current order (every line
+    with its count, no other product) and the retailer's latest answer is not a no: the model
+    read the order out without calling the read-back tool."""
+    lines = session.cart.lines.values()
+    if not lines or NOT_A_YES.search(session.last_retailer_text or ""):
+        return False
+    in_order = {line.product.lower() for line in lines}
+    others = {p.name.lower() for p in session.ctx.products.values()} - in_order
+    agent_turns = [turn["text"].lower() for turn in session.transcript if turn["speaker"] == "agent"]
+    return any(
+        all(line.product.lower() in said and str(line.qty) in said for line in lines)
+        and not any(name in said for name in others)
+        for said in agent_turns[-3:]
+    )
+
+
 def confirm_order(session: CallSession) -> dict:
+    if session.cart.state == "draft" and _read_out_loud(session):
+        # The full order was read out and the retailer has answered: that is the read-back.
+        session.cart.read_back()
+        session.read_back_turn = session.retailer_turns - 1
     if session.cart.state == "read_back" and session.read_back_turn == session.retailer_turns:
         # The read-back was just given in this same turn: the retailer has not answered yet.
         return _error("await_yes", "Read the order to the retailer and wait for their clear yes before confirming")
@@ -339,7 +373,29 @@ def end_call(session: CallSession, outcome: str = "no_order") -> dict:
     return {"ok": True, "next": "Say a short, warm goodbye."}
 
 
+def repeat_last_order(session: CallSession) -> dict:
+    """"Same order repeat": adds the last-order lines the agent just reminded them of (all due
+    products if it named none) with last time's counts. Run in code, never by the model."""
+    products = session.ctx.products
+    agent_turns = [turn["text"] for turn in session.transcript if turn["speaker"] == "agent"]
+    last_agent = agent_turns[-1].lower() if agent_turns else ""
+    items = session.recs.replenish
+    named = [item for item in items if products[item.sku_id].name.lower() in last_agent]
+    added, short = [], []
+    for item in named or items:
+        if item.sku_id in session.cart.lines:
+            continue
+        stock = session.ctx.stock.get(item.sku_id, 0)
+        if item.last_qty > stock:
+            short.append({"sku_id": item.sku_id, "product": item.product, "last_qty": item.last_qty, "stock": stock})
+            continue
+        if session.cart.add(item.sku_id, item.last_qty)["ok"]:
+            added.append(f"{item.product} x {item.last_qty}")
+    return {"ok": True, "added": added, "short_of_stock": short, "cart": session.cart.summary()}
+
+
 TOOLS = {
+    "repeat_last_order": repeat_last_order,
     "verify_retailer": verify_retailer, "find_product": find_product, "add_item": add_item,
     "update_item": update_item, "remove_item": remove_item, "read_back_order": read_back_order,
     "confirm_order": confirm_order, "record_sample_request": record_sample_request,
