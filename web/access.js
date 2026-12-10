@@ -9,6 +9,16 @@
 
   const stored = () => localStorage.getItem(KEY) || "";
 
+  // A link like /?code=XYZ saves the code, then takes it out of the address bar.
+  const params = new URLSearchParams(location.search);
+  const fromUrl = (params.get("code") || "").trim();
+  if (params.has("code")) {
+    if (fromUrl) localStorage.setItem(KEY, fromUrl);
+    params.delete("code");
+    const query = params.toString();
+    history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash);
+  }
+
   function showCard(message) {
     const overlay = document.createElement("div");
     overlay.className = "access-overlay";
