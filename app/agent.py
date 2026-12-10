@@ -41,7 +41,8 @@ SCRIPTS = [
 # Common Hindi words: a Latin-script reply containing several of them is Hinglish, not English.
 HINGLISH_WORDS = {
     "ji", "hai", "hain", "ka", "ke", "ki", "aap", "aapka", "aapke", "kya", "nahi", "theek", "liye",
-    "chahiye", "kar", "main", "hoon", "dhanyavaad", "baat", "abhi", "pichhli", "baar",
+    "chahiye", "kar", "main", "hoon", "dhanyavaad", "baat", "abhi", "pichhli", "baar", "haan",
+    "bhej", "dijiye", "karo", "kijiye", "wala", "wali", "aur", "bas", "sahi", "mujhe", "hum",
 }
 
 # Requests that must leave a record even if the model forgets the tool call. Python makes
@@ -92,6 +93,17 @@ def reply_language(text: str, session_language: str) -> str:
     if len(words & HINGLISH_WORDS) >= 2 and session_language != "en-IN":
         return session_language
     return "en-IN"
+
+
+def spoken_language(text: str, session_language: str) -> str:
+    """Infers the retailer's language from their words when speech-to-text gave none (text mode)."""
+    scripted = script_language(text, session_language)
+    if scripted:
+        return scripted
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    if words & HINGLISH_WORDS:
+        return session_language if session_language != "en-IN" else "hi-IN"
+    return "en-IN" if len(words) >= 2 else session_language
 
 
 def _safety_nets(session: CallSession, retailer_text: str, used_tools: list[str]) -> None:
@@ -173,14 +185,16 @@ def _ask_to_repeat(session: CallSession, spoken_language: str | None) -> AgentRe
     return AgentReply(text=text, language=language, llm_ms=round((time.perf_counter() - started) * 1000), model=model)
 
 
-def respond(session: CallSession, retailer_text: str, spoken_language: str | None = None) -> AgentReply:
+def respond(session: CallSession, retailer_text: str, language_said: str | None = None) -> AgentReply:
     """Runs one retailer turn through the model and tools and returns what the agent says."""
     retailer_text = (retailer_text or "").strip()
-    session.add_turn("retailer", retailer_text or UNCLEAR_SPEECH, spoken_language)
-    if spoken_language in config.TTS_LANGUAGES:
-        session.language = spoken_language
+    if not language_said and is_meaningful(retailer_text):
+        language_said = spoken_language(retailer_text, session.language)
+    session.add_turn("retailer", retailer_text or UNCLEAR_SPEECH, language_said)
+    if language_said in config.TTS_LANGUAGES:
+        session.language = language_said
     if not is_meaningful(retailer_text):
-        return _ask_to_repeat(session, spoken_language)
+        return _ask_to_repeat(session, language_said)
     session.unclear_count = 0
 
     session.messages.append({"role": "user", "content": retailer_text})
@@ -206,7 +220,10 @@ def respond(session: CallSession, retailer_text: str, spoken_language: str | Non
             text = final.text
         except LLMError as error:
             logger.warning("Final reply failed: %s", error)
-    text = _clean(text) or FALLBACK_REPLIES.get(session.language, FALLBACK_REPLIES["hi-IN"])
+    # Models sometimes repeat an earlier line of theirs after the answer; that line is dropped.
+    said_before = {turn["text"] for turn in session.transcript if turn["speaker"] == "agent"}
+    text = "\n".join(line for line in _clean(text).splitlines() if line.strip() not in said_before).strip()
+    text = text or FALLBACK_REPLIES.get(session.language, FALLBACK_REPLIES["hi-IN"])
 
     _safety_nets(session, retailer_text, used_tools)
     language = reply_language(text, session.language)
