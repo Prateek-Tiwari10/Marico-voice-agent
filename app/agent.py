@@ -17,7 +17,7 @@ from app.llm import LLMError, chat_with_tools
 from app.prompts import GREETING_INSTRUCTION, GREETINGS, UNCLEAR_SPEECH, system_prompt
 from app.session import CallSession
 from app.tool_schemas import schemas_for
-from app.tools import PRE_VERIFICATION_TOOLS, run_tool
+from app.tools import PRE_VERIFICATION_TOOLS, escalate_to_human, mark_do_not_call, run_tool
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,23 @@ SCRIPTS = [
     ("ঀ", "৿", "bn-IN"), ("਀", "੿", "pa-IN"), ("઀", "૿", "gu-IN"),
     ("଀", "୿", "od-IN"), ("஀", "௿", "ta-IN"), ("ఀ", "౿", "te-IN"),
     ("ಀ", "೿", "kn-IN"), ("ഀ", "ൿ", "ml-IN"), ("ऀ", "ॿ", "hi-IN"),
+]
+
+
+# Common Hindi words: a Latin-script reply containing several of them is Hinglish, not English.
+HINGLISH_WORDS = {
+    "ji", "hai", "hain", "ka", "ke", "ki", "aap", "aapka", "aapke", "kya", "nahi", "theek", "liye",
+    "chahiye", "kar", "main", "hoon", "dhanyavaad", "baat", "abhi", "pichhli", "baar",
+}
+
+# Requests that must leave a record even if the model forgets the tool call. Python makes
+# sure the ticket exists; the model still words the reply.
+SAFETY_NETS = [
+    ("discount_request", re.compile(r"discount|dis count|chhoot|chhut|डिस्काउंट|छूट|margin|मार्जिन|udhaar|उधार|credit", re.I)),
+    ("human_request", re.compile(r"sales ?(rep|representative|man|person)|सेल्समैन|insaan|इंसान|manager|मैनेजर|"
+                                 r"real person|human", re.I)),
+    ("do_not_call", re.compile(r"(call|phone|फ़ोन|फोन|कॉल) mat|(call|phone) (mat|na) kar|don'?t call|do not call|"
+                               r"(कॉल|फोन|फ़ोन) (मत|ना) कर", re.I)),
 ]
 
 
@@ -63,6 +80,33 @@ def script_language(text: str, session_language: str) -> str | None:
     if code == "hi-IN" and session_language == "mr-IN":
         return "mr-IN"
     return code
+
+
+def reply_language(text: str, session_language: str) -> str:
+    """The language the reply's voice should use: its script, or for Latin text, English
+    unless it reads as Hinglish."""
+    scripted = script_language(text, session_language)
+    if scripted:
+        return scripted
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    if len(words & HINGLISH_WORDS) >= 2 and session_language != "en-IN":
+        return session_language
+    return "en-IN"
+
+
+def _safety_nets(session: CallSession, retailer_text: str, used_tools: list[str]) -> None:
+    """Records discount, human and do-not-call requests the model did not record itself."""
+    if not session.identity_verified:
+        return
+    flags = set(session.flags)
+    for kind, pattern in SAFETY_NETS:
+        if not pattern.search(retailer_text):
+            continue
+        if kind == "do_not_call":
+            if "mark_do_not_call" not in used_tools and "do_not_call" not in session.flags:
+                mark_do_not_call(session)
+        elif "escalate_to_human" not in used_tools and kind not in flags and "escalation" not in flags:
+            escalate_to_human(session, f"Retailer said: {retailer_text}", kind)
 
 
 def is_meaningful(text: str) -> bool:
@@ -164,8 +208,8 @@ def respond(session: CallSession, retailer_text: str, spoken_language: str | Non
             logger.warning("Final reply failed: %s", error)
     text = _clean(text) or FALLBACK_REPLIES.get(session.language, FALLBACK_REPLIES["hi-IN"])
 
-    # The prompt asks for Hindi in Devanagari, so a reply in Latin script only is English.
-    language = script_language(text, session.language) or "en-IN"
+    _safety_nets(session, retailer_text, used_tools)
+    language = reply_language(text, session.language)
     session.messages.append({"role": "assistant", "content": text})
     session.add_turn("agent", text, language)
     _check_suggestion(session, text)
