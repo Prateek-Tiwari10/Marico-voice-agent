@@ -8,7 +8,7 @@
 </head>
 <body>
   <header>
-    <h1>Marico GT Voice Agent</h1>
+    <h1><a href="/" class="home">Marico GT Voice Agent</a> · Call</h1>
     <div class="controls">
       <select id="retailer" aria-label="Retailer"></select>
       <button id="start" class="primary">Start call</button>
@@ -17,21 +17,40 @@
     </div>
   </header>
 
-  <main>
-    <section class="status">
-      <span id="phase" class="phase idle">idle</span>
-      <span id="retailer-info"></span>
-      <span id="averages" class="averages"></span>
-    </section>
+  <main class="call-layout">
+    <div class="call-main">
+      <section class="status">
+        <span id="phase" class="phase idle">idle</span>
+        <span id="retailer-info"></span>
+        <span id="averages" class="averages"></span>
+      </section>
 
-    <div id="error" class="error" hidden></div>
+      <div id="error" class="error" hidden></div>
 
-    <ol id="transcript" class="transcript"></ol>
+      <ol id="transcript" class="transcript"></ol>
 
-    <section class="talk">
-      <button id="hold" disabled>Hold to talk</button>
-      <p class="hint">Use headphones so the agent's voice does not reach the microphone.</p>
-    </section>
+      <section class="talk">
+        <button id="hold" disabled>Hold to talk</button>
+        <p class="hint">Use headphones so the agent's voice does not reach the microphone.</p>
+      </section>
+    </div>
+
+    <aside class="side">
+      <section class="panel">
+        <h2>Order <span id="cart-state" class="pill">empty</span></h2>
+        <table class="cart">
+          <thead><tr><th>Product</th><th class="num">Qty</th><th class="num">Value</th></tr></thead>
+          <tbody id="cart-lines"><tr><td colspan="3" class="muted">No items yet</td></tr></tbody>
+          <tfoot><tr><th>Total</th><th></th><th id="cart-total" class="num">₹0</th></tr></tfoot>
+        </table>
+        <div id="flags" class="flags"></div>
+      </section>
+
+      <section class="panel" id="outcome-panel" hidden>
+        <h2>Outcome <span id="outcome" class="pill"></span></h2>
+        <pre id="outcome-json" class="json"></pre>
+      </section>
+    </aside>
   </main>
 
   <script src="call.js"></script>

@@ -10,6 +10,7 @@ const MIN_SPEECH_MS = 300;        // shorter bursts are treated as noise
 const MAX_TURN_MS = 24000;        // one turn stays under the 30 s speech-to-text limit
 const IDLE_RESTART_MS = 5000;     // restarts the recorder while waiting, so clips carry little silence
 const TICK_MS = 50;
+const FILLER_DELAY_MS = 700;      // a "let me check" clip plays if the reply takes longer than this
 
 const UNCLEAR_SPEECH = "[unclear audio]";
 
@@ -19,7 +20,13 @@ const call = {
   active: false,
   phase: "idle",
   retailerId: null,
-  history: [],
+  callId: null,
+  language: null,
+  fillers: {},
+  fillerIndex: 0,
+  fillerPlayer: null,
+  afterFiller: null,
+  endAfterReply: false,
   stream: null,
   audioContext: null,
   analyser: null,
@@ -78,21 +85,91 @@ function setLanguage(item, language) {
   meta.append(tag);
 }
 
-function addUnderstood(item, understood) {
-  for (const entry of understood) {
-    const line = document.createElement("div");
-    line.className = `understood ${entry.status}`;
-    let text = entry.status === "resolved" ? `Understood: ${entry.summary}` : entry.summary;
-    if (entry.options.length && entry.status !== "resolved") {
-      const options = entry.options.map((o) => (o.packs ? `${o.packs} × ${o.product}` : o.product));
-      text += ` — options: ${options.join(" / ")}`;
-    }
-    if (entry.alternatives.length) {
-      text += ` — alternatives: ${entry.alternatives.join(", ")}`;
-    }
-    line.textContent = text;
-    item.append(line);
+function addTools(item, tools) {
+  if (!tools || !tools.length) return;
+  const line = document.createElement("div");
+  line.className = "tools";
+  line.textContent = `Tools: ${tools.join(", ")}`;
+  item.append(line);
+}
+
+const rupees = (value) => `₹${Number(value).toLocaleString("en-IN")}`;
+
+function renderCart(cart, flags) {
+  const body = el("cart-lines");
+  body.replaceChildren();
+  if (!cart.lines.length) {
+    body.innerHTML = '<tr><td colspan="3" class="muted">No items yet</td></tr>';
   }
+  for (const line of cart.lines) {
+    const row = document.createElement("tr");
+    const cells = [`${line.product} ${line.pack_size}`, line.qty, rupees(line.line_value)];
+    cells.forEach((value, index) => {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      if (index) cell.className = "num";
+      row.append(cell);
+    });
+    body.append(row);
+  }
+  el("cart-total").textContent = rupees(cart.order_value);
+  const state = el("cart-state");
+  state.textContent = cart.lines.length || cart.state !== "draft" ? cart.state.replace("_", " ") : "empty";
+  state.className = `pill ${cart.state}`;
+  const box = el("flags");
+  box.replaceChildren();
+  for (const flag of flags || []) {
+    const pill = document.createElement("span");
+    pill.className = "pill warn";
+    pill.textContent = flag.replaceAll("_", " ");
+    box.append(pill);
+  }
+}
+
+function showOutcome(data) {
+  el("outcome-panel").hidden = false;
+  const outcome = el("outcome");
+  outcome.textContent = data.call.outcome.replaceAll("_", " ");
+  outcome.className = `pill ${data.call.outcome}`;
+  const shown = data.order || {
+    call_id: data.call.call_id,
+    outcome: data.call.outcome,
+    flags: data.call.flags,
+    review_needed: data.call.review_needed,
+    review_reason: data.call.review_reason,
+  };
+  el("outcome-json").textContent = JSON.stringify(shown, null, 2);
+}
+
+async function loadFillers(language) {
+  if (!language || call.fillers[language]?.length) return;
+  try {
+    const response = await fetch(`/api/fillers/${language}`);
+    call.fillers[language] = (await response.json()).clips;
+  } catch {
+    call.fillers[language] = [];
+  }
+}
+
+function playFiller() {
+  // Only while waiting for a reply, and never over the agent's own voice.
+  const clips = call.fillers[call.language] || [];
+  if (!clips.length || call.player || call.fillerPlayer || call.phase !== "thinking") return;
+  const clip = clips[call.fillerIndex++ % clips.length];
+  call.fillerPlayer = new Audio(`data:audio/wav;base64,${clip}`);
+  const done = () => {
+    call.fillerPlayer = null;
+    const next = call.afterFiller;
+    call.afterFiller = null;
+    next?.();
+  };
+  call.fillerPlayer.onended = done;
+  call.fillerPlayer.play().catch(done);
+}
+
+function afterFiller(next) {
+  if (call.fillerPlayer) call.afterFiller = next;
+  else next();
 }
 
 function addClipLink(item, blob) {
@@ -216,7 +293,8 @@ function play(audioB64) {
   call.player = new Audio(`data:audio/wav;base64,${audioB64}`);
   call.player.onended = () => {
     call.player = null;
-    if (call.active) setPhase("listening");
+    if (call.endAfterReply) finishCall();
+    else if (call.active) setPhase("listening");
   };
   setPhase("speaking");
   call.player.play().catch((error) => {
@@ -227,10 +305,14 @@ function play(audioB64) {
 
 function agentSays(data, roundTripMs) {
   const item = addLine("agent", data.reply, data.reply_language);
+  addTools(item, data.tools);
   addTimings(item, data.timings, roundTripMs);
   recordTimings(data.timings, roundTripMs);
-  call.history.push({ role: "agent", text: data.reply });
-  play(data.audio_b64);
+  renderCart(data.cart, data.flags);
+  call.language = data.reply_language;
+  loadFillers(call.language);
+  call.endAfterReply = data.status.ended;
+  afterFiller(() => play(data.audio_b64));
 }
 
 async function sendTurn(blob, durationMs) {
@@ -239,24 +321,23 @@ async function sendTurn(blob, durationMs) {
   const item = addLine("retailer", "…");
   const form = new FormData();
   form.append("audio", blob, "turn.webm");
-  form.append("retailer_id", call.retailerId);
-  form.append("history", JSON.stringify(call.history));
   form.append("duration_ms", Math.round(durationMs));
 
   const sentAt = performance.now();
+  const fillerTimer = setTimeout(playFiller, FILLER_DELAY_MS);
   try {
-    const response = await fetch("/api/voice/turn", { method: "POST", body: form });
+    const response = await fetch(`/api/calls/${call.callId}/turn`, { method: "POST", body: form });
     const data = await response.json();
+    clearTimeout(fillerTimer);
     if (!call.active) return;
     if (!response.ok) throw new Error(data.error || data.detail || response.statusText);
 
-    item.querySelector(".text").textContent = data.transcript || "(not clear)";
+    item.querySelector(".text").textContent = data.transcript || UNCLEAR_SPEECH;
     if (data.stt_language) setLanguage(item, data.stt_language);
     addClipLink(item, blob);
-    addUnderstood(item, data.understood);
-    call.history.push({ role: "retailer", text: data.transcript || UNCLEAR_SPEECH });
     agentSays(data, performance.now() - sentAt);
   } catch (error) {
+    clearTimeout(fillerTimer);
     item.remove();
     showError(`Turn failed: ${error.message}`);
     if (call.active) setPhase("listening");
@@ -287,7 +368,10 @@ async function startCall() {
   showError("");
   el("transcript").replaceChildren();
   call.retailerId = el("retailer").value;
-  call.history = [];
+  call.callId = null;
+  call.endAfterReply = false;
+  el("outcome-panel").hidden = true;
+  renderCart({ lines: [], order_value: 0, state: "draft" }, []);
   call.turnCount = 0;
   call.timings = [];
   el("averages").textContent = "";
@@ -305,22 +389,49 @@ async function startCall() {
 
   const sentAt = performance.now();
   try {
-    const response = await fetch("/api/voice/start", {
+    const response = await fetch("/api/calls", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ retailer_id: call.retailerId }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || data.detail || response.statusText);
+    call.callId = data.call_id;
+    call.language = data.reply_language;
+    loadFillers(call.language);
     if (call.active) agentSays(data, performance.now() - sentAt);
   } catch (error) {
     showError(`Could not start the call: ${error.message}`);
-    endCall();
+    teardown();
   }
 }
 
-function endCall() {
+async function finishCall() {
+  // Saves the transcript and outcome on the server, then hangs up.
+  const callId = call.callId;
+  teardown();
+  if (!callId) return;
+  call.callId = null;
+  try {
+    const response = await fetch(`/api/calls/${callId}/end`, { method: "POST" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || response.statusText);
+    renderCart(data.cart, data.flags);
+    showOutcome(data);
+  } catch (error) {
+    showError(`Could not save the call: ${error.message}`);
+  }
+}
+
+function teardown() {
   call.active = false;
+  call.endAfterReply = false;
+  if (call.fillerPlayer) {
+    call.fillerPlayer.onended = null;
+    call.fillerPlayer.pause();
+    call.fillerPlayer = null;
+  }
+  call.afterFiller = null;
   call.holding = false;
   stopPlayback();
   closeMic();
@@ -366,7 +477,9 @@ async function loadRetailers() {
     }
     select.append(option);
   }
-  select.value = "R002";
+  const requested = new URLSearchParams(location.search).get("retailer");
+  const callable = retailers.find((r) => !r.do_not_call);
+  select.value = requested || (callable && callable.retailer_id);
   showRetailer();
 }
 
@@ -376,7 +489,7 @@ function showRetailer() {
 }
 
 el("start").addEventListener("click", startCall);
-el("end").addEventListener("click", endCall);
+el("end").addEventListener("click", finishCall);
 el("retailer").addEventListener("change", showRetailer);
 el("handsfree").addEventListener("change", (event) => {
   call.handsFree = event.target.checked;
