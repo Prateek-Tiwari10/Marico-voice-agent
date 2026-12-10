@@ -1,10 +1,18 @@
 # Marico GT Voice Agent
 
-Prototype of a voice telecalling agent for Marico's General Trade channel. The agent calls a
-retailer, recommends products from their purchase history, checks distributor stock, captures an
-order by voice and writes a structured order record.
+Prototype of a voice telecalling agent for Marico's General Trade channel. Each day it works
+out which kirana and general stores are due to reorder, calls them in their own language,
+reminds them of their last order, takes the order by voice, checks it against the
+distributor's stock, reads it back, gets a clear yes and writes an order record. It
+handles callbacks, complaints, discount requests, out-of-stock items, wrong numbers and
+do-not-call requests, and offers one relevant new product per call with a free sample.
+
+The model handles the conversation; Python decides every price, stock check, quantity and
+order state.
 
 ## Setup
+
+Python 3.11+.
 
 ```bash
 python3 -m venv .venv
@@ -13,36 +21,92 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-## Data check
+Fill in `.env`:
 
-```bash
-python -m app.data
-```
+| Variable | Needed for |
+|---|---|
+| `SARVAM_API_KEY` | Speech-to-text and text-to-speech (voice calls) |
+| `GROQ_API_KEY` | The LLM (default provider) |
+| `OPENAI_API_KEY` + `LLM_PROVIDER=openai` | Optional: use OpenAI instead of Groq |
 
-Loads the synthetic workbook in `data/` and prints a summary along with any data issues found.
+A free Groq key is limited to 8,000 tokens a minute, which is about one agent turn a minute.
+Use a paid Groq tier or OpenAI for real calls and for the scenario run.
 
-## Call page
-
-Add `SARVAM_API_KEY` and `GROQ_API_KEY` to `.env`, then:
+## Run
 
 ```bash
 uvicorn app.server:app --reload
 ```
 
-Open http://127.0.0.1:8000 in Chrome, pick a retailer and press **Start call**. The browser
-plays the shop owner's phone: speak, pause, and the agent replies. Hands-free mode ends a
-turn after a short silence and lets you interrupt the agent; **Hold to talk** is the
-fallback for noisy rooms. Use headphones. Each turn shows what was understood and the
-time spent in speech-to-text, the LLM and text-to-speech.
+Open http://127.0.0.1:8000 in Chrome. Use headphones so the agent's voice does not reach
+the microphone.
+
+- **Dashboard** (`/`): today's call queue sorted by priority, who is not being called and
+  why, results so far, calls that need review with their transcripts, and follow-ups
+  (callbacks, next-day product updates, samples, tickets, market insights). Click a
+  retailer's name for their history, suggested order and suggestion.
+- **Call** (`/call.html?retailer=R011`): press **Call** on a dashboard row. The browser plays
+  the shop owner's phone: speak, pause, and the agent replies. The live order panel shows
+  items, quantities and value; the outcome and order record appear when the call ends.
+
+## Demo flow
+
+1. Open the dashboard. 27 retailers are due today; three do-not-call retailers and those not
+   yet due are listed separately with the reason.
+2. Click a retailer to see their last orders, the suggested quantities and the one
+   suggestion with its social proof ("3 other shops in Lucknow buy ...").
+3. Press **Call** (R041 Jaipur is a good one: its distributor is out of Saffola Gold).
+4. Confirm you are the owner: "Haan ji, main hi bol raha hoon."
+5. Order something: "Parachute 500 ml 10 piece bhej dijiye."
+6. Ask for an unavailable product: "Saffola Gold 1 litre 5 piece." The agent says it is not
+   available, offers one alternative, and books an update call for tomorrow at the same time.
+7. Say you need nothing else. The agent pitches one new product with the count of nearby
+   shops selling it and offers a free sample. Accept or refuse.
+8. The agent reads back the full order with the total. Correct something, or say "haan, confirm".
+9. Back on the dashboard: the order, the next-day follow-up, the sample request and the call
+   in the review list are all there.
 
 ## Tests
 
 ```bash
-pytest                                # data, product matching, units (no keys needed)
-python scripts/match_test.py --text   # extraction and matching on the written test lines
-python scripts/match_test.py          # the same on recorded audio in tests/audio/
+pytest                            # data, planner, recommender, order, tools, guards (no keys)
+python scripts/run_scenarios.py   # the 19 call scenarios CS01-CS19 against the live model
+python scripts/run_scenarios.py --only CS03,CS17 -v   # selected scenarios, with transcripts
 ```
 
-`tests/audio/cases.json` lists each test line, what to say and the expected result. Record
-the lines (the call page has a "save clip" link on every turn) and save them under
-`tests/audio/` with the file names given.
+The scenario runner plays scripted retailer lines for each scenario and checks the final
+state (orders, callbacks, tickets, flags, samples), not the wording. Each scenario writes
+to its own scratch folder and starts from fresh stock. Model replies vary between runs; the
+guards that the pass criteria depend on are in code, so runs are 19/19 or close to it.
+
+## Terminal chat
+
+```bash
+python scripts/chat.py            # calls the top retailer in today's plan
+python scripts/chat.py R041 -v    # a given retailer, showing tool calls
+```
+
+Same agent, tools and prompts as a voice call, typed instead of spoken.
+
+## Other checks
+
+```bash
+python -m app.data                     # load the workbook, print a summary and data issues
+python -m app.planner                  # print today's call plan
+python scripts/match_test.py --text    # product and quantity understanding on written lines
+python scripts/match_test.py           # the same on recorded audio in tests/audio/
+```
+
+## Outputs
+
+Everything a call produces is written as JSON under `outputs/` (not committed):
+`orders/`, `callbacks/`, `tickets/`, `samples/`, `do_not_call/`, `insights/`, and `calls/`
+with the full transcript of every call and whether it needs review.
+
+## Docs
+
+- [Architecture](docs/architecture.md): layers, one call through the system, timings
+- [Business logic](docs/business_logic.md): who to call, what to offer, order rules,
+  escalation, review flags, business impact
+- [Decisions](docs/decisions.md): every stack choice, the alternatives and why not
+- [Scaling](docs/scaling.md): from this prototype to 5 lakh calls a day

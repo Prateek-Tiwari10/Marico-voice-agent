@@ -30,7 +30,7 @@ def show_cart(session: CallSession) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("retailer_id", nargs="?", help="defaults to the top of today's call plan")
-    parser.add_argument("--verbose", action="store_true", help="show tool calls")
+    parser.add_argument("--verbose", "-v", action="store_true", help="show tool calls")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="    %(name)s: %(message)s")
 

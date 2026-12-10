@@ -60,8 +60,7 @@ Each choice lists the reason, the alternatives considered and why they were not 
 - **Alternatives:** browser Web Speech API; Groq Whisper; Google / Azure speech.
 - **Why not:** browser speech is free but weak on Hinglish and differs by browser; Whisper is
   fast but less accurate on Indian code-mixed speech and has no Indian voices for output;
-  the large clouds work but need more setup for a weaker Indic voice. A side-by-side
-  comparison is planned once the business logic is in place.
+  the large clouds work but need more setup for a weaker Indic voice.
 - **Known gap:** Bulbul has no Assamese voice. The agent asks Assamese-speaking retailers
   whether Hindi or Bengali is comfortable.
 
@@ -72,15 +71,41 @@ Each choice lists the reason, the alternatives considered and why they were not 
 - **Alternatives:** streaming STT and TTS over WebSockets from the start.
 - **Why not:** more moving parts before the conversation itself is proven.
 
-## LLM: Groq, gpt-oss-120b with low reasoning effort
+## LLM: Groq gpt-oss-120b by default, OpenAI as a switch
 
-- **Reason:** very low latency, which a phone turn needs; JSON output; cheap per call; an
-  OpenAI-compatible API. A fallback model is tried once if the primary call fails.
-- **Alternatives:** OpenAI / Anthropic hosted models; a self-hosted open model.
-- **Why not:** hosted frontier models are slower per turn for this short-reply task; self-hosting
-  adds infrastructure that a prototype does not need.
+- **Reason:** a phone turn needs a fast model with reliable tool calling. Groq serves
+  gpt-oss-120b in ~0.6 s per request with an OpenAI-compatible API. `LLM_PROVIDER=openai`
+  switches to OpenAI gpt-4.1-mini with no other code change; each provider has a fallback
+  model that is tried once if the first request fails.
+- **Why the switch exists:** Groq's free tier allows 8,000 tokens a minute, and one agent turn
+  sends two or three requests of ~2.5k tokens, so a free key throttles to about one turn a
+  minute. A paid Groq tier or OpenAI removes that limit; the scenario runs and demo use OpenAI.
+- **Alternatives:** larger hosted frontier models; a self-hosted open model.
+- **Why not:** larger models are slower and several times the cost per turn for short,
+  tool-driven replies; self-hosting adds GPU infrastructure a prototype does not need.
 
-## The LLM extracts, Python decides
+## No agent framework: a hand-written tool-calling loop
+
+- **Reason:** `app/agent.py` is about 150 lines: send messages and tool schemas, run the tool
+  calls in Python, append results, repeat (at most four rounds). Every step is visible and
+  testable, and the system prompt is rebuilt each round so it can change stage the moment the
+  retailer's identity is confirmed.
+- **Alternatives:** LangChain / LangGraph, the OpenAI Agents SDK, hosted voice-agent platforms.
+- **Why not:** they add abstractions and dependencies for something this small, and make it
+  harder to show exactly where a guard is enforced.
+
+## Guarantees in code, not only in the prompt
+
+- **Reason:** models skip instructions now and then. Anything a scenario depends on is
+  enforced in Python: identity before data, stock limits, read-back before confirm (with the
+  retailer's answer in between), asking instead of guessing, one escalation after a repeated
+  misunderstanding, and safety nets that record discount, human and do-not-call requests if
+  the model forgets the tool call. There is no discount tool at all.
+- **Alternatives:** prompt-only rules; a second model checking the first.
+- **Why not:** prompt-only rules failed on several scenarios during testing; a checker model
+  doubles latency and is still not a guarantee.
+
+## The model extracts, Python decides
 
 - **Reason:** the LLM returns what the retailer said ("parachute chhoti bottle", 2, "box"),
   never a converted answer. A rule-based matcher (`app/catalog.py`) and unit resolver
@@ -107,6 +132,34 @@ Each choice lists the reason, the alternatives considered and why they were not 
 - **Alternatives:** pydantic-settings; hand-written `.env` parsing.
 - **Why not:** pydantic-settings adds validation machinery not needed for a handful of values;
   python-dotenv is small, standard and one line to use.
+
+## Fillers while the agent checks
+
+- **Reason:** a product lookup turn takes 2-4 s end to end. If no reply has arrived 700 ms
+  after the retailer stops, the call page plays a short acknowledgement ("हम्म", "अच्छा") in
+  the call's language; only a reply slower than 2.5 s adds "एक second का समय दीजिए", once.
+  A long "let me check" on every turn sounded repetitive in testing. Clips are synthesised
+  once at start-up, so they cost nothing per turn.
+- **Alternatives:** silence; streaming the reply sentence by sentence.
+- **Why not:** silence sounds like a dropped line; streaming is the production answer (see
+  `scaling.md`) but needs streaming TTS and more moving parts than the prototype needs.
+
+## Outcomes as JSON files, no database
+
+- **Reason:** orders, callbacks, tickets, samples, insights and transcripts are written as one
+  JSON file each under `outputs/`, with unique IDs and atomic writes. Anyone can open them, and
+  the dashboard reads them directly.
+- **Alternatives:** SQLite or PostgreSQL.
+- **Why not:** at prototype volume a database adds schema and setup without changing
+  behaviour. `app/outcomes.py` is the one place that would change.
+
+## No fine-tuning
+
+- **Reason:** the catalogue has 20 SKUs and the rules are explicit, so a general model with
+  tools and a clear prompt does the job. Matching and quantities are rule-based and tested.
+- **Alternatives:** fine-tuning a model on sales-call transcripts.
+- **Why not:** there are no real transcripts to train on, and fine-tuning would hide rules
+  that must be auditable. It becomes worth testing once real calls exist.
 
 ## Tests: pytest
 
