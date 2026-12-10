@@ -81,8 +81,10 @@ Each choice lists the reason, the alternatives considered and why they were not 
   agent turn sends two or three requests of ~2.5k tokens, so a free key throttles to about
   one turn a minute and stalls a live call. On a paid tier it is a good option.
 - **Switching is one setting:** `LLM_PROVIDER=openai` or `groq`, with no other code change.
-  Each provider has a fallback model (gpt-4o-mini, gpt-oss-20b) that is tried once if the
-  first request fails.
+  Each provider has a fallback model (gpt-4o-mini, gpt-oss-20b), and when both of one
+  provider's models fail the other provider's are tried, so an OpenAI account with no credit
+  left falls back to Groq's free models instead of dropping the call. A provider that reports
+  no credit or a refused key is skipped for 10 minutes, so later turns do not wait on it.
 - **Alternatives:** larger hosted frontier models; a self-hosted open model.
 - **Why not:** larger models are slower and several times the cost per turn for short,
   tool-driven replies; self-hosting adds GPU infrastructure a prototype does not need.
