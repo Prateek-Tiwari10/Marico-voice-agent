@@ -225,3 +225,27 @@ def test_stt_hints_only_this_retailers_products(store):
     assert "Livon Serum" in terms and "Livon" in terms
     assert "Parachute Advansed Jasmine" not in terms
 
+
+
+def test_order_read_out_without_the_tool_can_be_confirmed(store):
+    session = _session(store, lambda ctx: len([s for s, n in ctx.stock.items() if n >= 10]) >= 2)
+    skus = [sku for sku, n in session.ctx.stock.items() if n >= 10][:2]
+    for sku in skus:
+        session.cart.add(sku, 5)
+    lines = " aur ".join(f"{line.product} {line.pack_size} ke 5 pieces" for line in session.cart.lines.values())
+    session.add_turn("agent", f"Aapka order: {lines}. Kya yeh sahi hai?", "hi-IN")
+    session.add_turn("retailer", "taaki woh bura na lage", "hi-IN")
+    session.add_turn("agent", "Ji samajh gaya. Kya aap order confirm karte hain?", "hi-IN")
+    session.add_turn("retailer", "haan haan, confirm kar do", "hi-IN")
+    assert _tool(session, "confirm_order")["ok"]
+    assert session.cart.state == "confirmed"
+
+
+def test_spoken_read_back_needs_a_yes(store):
+    session = _session(store, lambda ctx: any(n >= 10 for n in ctx.stock.values()))
+    sku = next(sku for sku, n in session.ctx.stock.items() if n >= 10)
+    session.cart.add(sku, 5)
+    line = next(iter(session.cart.lines.values()))
+    session.add_turn("agent", f"Aapka order: {line.product} ke 5 pieces. Sahi hai?", "hi-IN")
+    session.add_turn("retailer", "nahi ruko, 8 kar do", "hi-IN")
+    assert not _tool(session, "confirm_order")["ok"]

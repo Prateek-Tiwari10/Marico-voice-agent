@@ -255,7 +255,32 @@ def read_back_order(session: CallSession) -> dict:
     return result
 
 
+# "Nahi", "ruko", "badal do": the retailer is not saying yes to the order as read.
+NOT_A_YES = re.compile(r"\bnahi|\bnahin|\bmat\b|ruk|badal|change|galat|\bno\b|नहीं|मत|रुक|बदल|गलत", re.I)
+
+
+def _read_out_loud(session: CallSession) -> bool:
+    """True if one of the agent's last three lines read exactly the current order (every line
+    with its count, no other product) and the retailer's latest answer is not a no: the model
+    read the order out without calling the read-back tool."""
+    lines = session.cart.lines.values()
+    if not lines or NOT_A_YES.search(session.last_retailer_text or ""):
+        return False
+    in_order = {line.product.lower() for line in lines}
+    others = {p.name.lower() for p in session.ctx.products.values()} - in_order
+    agent_turns = [turn["text"].lower() for turn in session.transcript if turn["speaker"] == "agent"]
+    return any(
+        all(line.product.lower() in said and str(line.qty) in said for line in lines)
+        and not any(name in said for name in others)
+        for said in agent_turns[-3:]
+    )
+
+
 def confirm_order(session: CallSession) -> dict:
+    if session.cart.state == "draft" and _read_out_loud(session):
+        # The full order was read out and the retailer has answered: that is the read-back.
+        session.cart.read_back()
+        session.read_back_turn = session.retailer_turns - 1
     if session.cart.state == "read_back" and session.read_back_turn == session.retailer_turns:
         # The read-back was just given in this same turn: the retailer has not answered yet.
         return _error("await_yes", "Read the order to the retailer and wait for their clear yes before confirming")
