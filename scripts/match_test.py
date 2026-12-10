@@ -11,14 +11,15 @@ import argparse
 import json
 import logging
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.data import get_store  # noqa: E402
+from app import config  # noqa: E402
+from app.agent import respond  # noqa: E402
 from app.llm import LLMError  # noqa: E402
-from app.prompts import UNCLEAR_SPEECH  # noqa: E402
-from app.server import ask_agent, understand_items  # noqa: E402
+from app.session import CallSession  # noqa: E402
 from app.voice import VoiceError, transcribe  # noqa: E402
 
 CASES_FILE = Path(__file__).resolve().parent.parent / "tests" / "audio" / "cases.json"
@@ -33,6 +34,15 @@ def _resolved_pairs(understood: list[dict]) -> list[tuple[str, int]]:
     return sorted((item["sku_id"], item["packs"]) for item in understood if item["status"] == "resolved")
 
 
+def _understood(session: CallSession) -> list[dict]:
+    """What find_product returned during the turn, in the shape the table prints."""
+    results = [entry["result"] for entry in session.tool_log if entry["name"] == "find_product"]
+    return [
+        {"status": result.get("status", "error"), "sku_id": result.get("sku_id"), "packs": result.get("packs")}
+        for result in results
+    ]
+
+
 def _label(pairs: list[tuple[str, int]], understood: list[dict] | None = None) -> str:
     parts = [f"{sku}×{packs}" for sku, packs in pairs]
     if understood is not None:
@@ -42,8 +52,8 @@ def _label(pairs: list[tuple[str, int]], understood: list[dict] | None = None) -
 
 def run_case(case: dict, audio_dir: Path, use_text: bool) -> dict:
     """Runs one case and returns the row for the results table."""
-    store = get_store()
-    retailer = store.get_retailer(case.get("retailer_id", DEFAULT_RETAILER))
+    session = CallSession(case.get("retailer_id", DEFAULT_RETAILER))
+    session.identity_verified = True
     row = {"file": case["file"], "stt_ms": 0, "llm_ms": 0}
 
     if use_text:
@@ -55,9 +65,10 @@ def run_case(case: dict, audio_dir: Path, use_text: bool) -> dict:
         transcript = transcribe(path.read_bytes(), path.name)
         text, language, row["stt_ms"] = transcript.text, transcript.language_code, transcript.ms
 
-    history = [{"role": "assistant", "content": case["context"]}] if case.get("context") else []
-    result = ask_agent(retailer, history, text or UNCLEAR_SPEECH)
-    understood = understand_items(result.data.get("items", []), retailer.retailer_id) if text else []
+    if case.get("context"):
+        session.messages.append({"role": "assistant", "content": case["context"]})
+    reply = respond(session, text, None if use_text else language)
+    understood = _understood(session)
 
     expected = _expected_pairs(case["expected"])
     got = _resolved_pairs(understood)
@@ -70,7 +81,7 @@ def run_case(case: dict, audio_dir: Path, use_text: bool) -> dict:
         "expected": _label(expected),
         "sku_ok": sorted(sku for sku, _ in got) == sorted(sku for sku, _ in expected),
         "qty_ok": got == expected,
-        "llm_ms": result.ms,
+        "llm_ms": reply.llm_ms,
     }
 
 
@@ -108,6 +119,8 @@ def main() -> None:
     parser.add_argument("--cases", type=Path, default=CASES_FILE, help="cases JSON file")
     parser.add_argument("--text", action="store_true", help="use the written line instead of audio")
     args = parser.parse_args()
+    # Tool calls write outcome files; they go to a scratch folder, not the real outputs.
+    config.OUTPUT_DIR = Path(tempfile.mkdtemp(prefix="match-test-"))
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
     cases = json.loads(args.cases.read_text())
