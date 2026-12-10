@@ -130,7 +130,7 @@ def normalise(text: str) -> str:
     return " ".join(text.split())
 
 
-def _has_phrase(query: str, phrase: str) -> bool:
+def has_phrase(query: str, phrase: str) -> bool:
     return re.search(rf"\b{re.escape(phrase)}\b", query) is not None
 
 
@@ -154,7 +154,7 @@ def _alternatives(query: str, store: DataStore, keyword_matches: list[Product]) 
     """Picks in-catalogue alternatives for a product Marico does not sell, one per product line."""
     products = keyword_matches
     if not products:
-        category = next((c for hint, c in CATEGORY_HINTS if _has_phrase(query, hint)), None)
+        category = next((c for hint, c in CATEGORY_HINTS if has_phrase(query, hint)), None)
         products = store.products_in_category(category) if category else []
     by_name: dict[str, Product] = {}
     for product in products:
@@ -181,10 +181,10 @@ def match_product(text: str, store: DataStore | None = None) -> MatchResult:
     words = set(query.split())
     all_products = list(store.products.values())
 
-    brands = [brand for brand in store.products_by_brand if _has_phrase(query, brand)]
+    brands = [brand for brand in store.products_by_brand if has_phrase(query, brand)]
     keywords = [keyword for keyword in LINE_KEYWORDS if keyword in words]
     size = _spoken_size(query)
-    competitor = any(_has_phrase(query, name) for name in COMPETITOR_BRANDS)
+    competitor = any(has_phrase(query, name) for name in COMPETITOR_BRANDS)
 
     if competitor and not brands:
         alternatives = _alternatives(query, store, _by_keywords(all_products, keywords, words) if keywords else [])

@@ -11,7 +11,7 @@ import re
 from datetime import datetime, timedelta
 
 from app import config, outcomes
-from app.catalog import match_product
+from app.catalog import LINE_KEYWORDS, has_phrase, match_product, normalise
 from app.order import CONFIRMED
 from app.recommender import alternative_for
 from app.session import CallSession
@@ -119,7 +119,7 @@ def find_product(session: CallSession, product_text: str, quantity=None, unit_sa
     if quantity is None and (stated := _stated_pieces(session.last_retailer_text)) is not None:
         # The model left the count out, but the retailer said it plainly.
         quantity, unit_said = stated, "piece"
-    match = match_product(product_text, store)
+    match = match_product(_retailer_words_only(session, product_text), store)
     if match.status == "no_match":
         in_stock = [p for p in match.alternatives if ctx.stock.get(p.sku_id, 0) > 0]
         return _unavailable(session, product_text, None, "not a Marico product we supply", in_stock[0] if in_stock else None)
@@ -154,6 +154,13 @@ def find_product(session: CallSession, product_text: str, quantity=None, unit_sa
         result["options"] = [{"sku_id": sku, "product": ctx.products[sku].label, "packs": packs} for sku, packs in resolution.options]
     if resolution.packs > result["stock"]:
         result["exceeds_stock"] = f"Only {result['stock']} available; tell the retailer and ask if that many is fine."
+    elif not resolution.needs_confirmation and sku_id not in session.cart.lines:
+        # The retailer named one product and a count: it goes straight into the order, which is
+        # still read back in full before anything is confirmed.
+        added = session.cart.add(sku_id, resolution.packs)
+        if added["ok"]:
+            result["added_to_order"] = True
+            result["cart"] = session.cart.summary()
     return result
 
 
@@ -178,6 +185,21 @@ def _whole(packs):
     except (TypeError, ValueError):
         return packs
     return int(number) if number.is_integer() else packs
+
+
+def _retailer_words_only(session: CallSession, product_text: str) -> str:
+    """Drops product-line words the retailer never said ("advansed aloe vera") when they named
+    a brand themselves, so the model cannot turn "parachute chhoti bottle" into one variant."""
+    latest = normalise(session.last_retailer_text)
+    if not any(has_phrase(latest, brand) for brand in session.store.products_by_brand):
+        return product_text
+    said = {
+        LINE_KEYWORDS[word]
+        for turn in session.transcript if turn["speaker"] == "retailer"
+        for word in normalise(turn["text"]).split() if word in LINE_KEYWORDS
+    }
+    kept = [word for word in normalise(product_text).split() if word not in LINE_KEYWORDS or LINE_KEYWORDS[word] in said]
+    return " ".join(kept)
 
 
 def _answer_picks(session: CallSession, sku_id: str) -> bool:
