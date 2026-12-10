@@ -1,29 +1,32 @@
-"""FastAPI app: serves the call page and runs one voice turn per request.
+"""FastAPI app: the operator dashboard API and the voice call endpoints.
 
-A turn is speech-to-text, then the LLM reply with item extraction, then catalogue and
-unit resolution in Python, then text-to-speech. Each stage is timed and returned.
+A call is a CallSession kept in memory. Each turn is speech-to-text, then the agent
+(model plus tools), then text-to-speech; every stage is timed and returned.
 """
 
 import base64
-import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import config
-from app.catalog import match_product
-from app.data import Retailer, get_store
-from app.llm import LLMError, LLMResult, chat
-from app.prompts import UNCLEAR_SPEECH, greeting_instruction, system_prompt
-from app.units import resolve
+from app import config, fillers, outcomes
+from app.agent import AgentReply, greet, respond
+from app.data import build_call_context, get_store
+from app.llm import LLMError
+from app.planner import build_call_plan, due_score, window_status
+from app.recommender import build_recommendations
+from app.session import CallSession
 from app.voice import VoiceError, choose_tts_language, synthesize, transcribe
 
 logger = logging.getLogger(__name__)
+
+sessions: dict[str, CallSession] = {}
 
 
 @asynccontextmanager
@@ -32,6 +35,7 @@ async def lifespan(_: FastAPI):
     store = get_store()
     for issue in store.issues:
         logger.info("Data: %s", issue)
+    fillers.warm_up()
     yield
 
 
@@ -50,99 +54,29 @@ class StartRequest(BaseModel):
     retailer_id: str
 
 
-def _retailer(retailer_id: str) -> Retailer:
-    retailer = get_store().get_retailer(retailer_id)
-    if retailer is None:
-        raise HTTPException(status_code=404, detail=f"Unknown retailer {retailer_id}")
-    return retailer
+def _session(call_id: str) -> CallSession:
+    session = sessions.get(call_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail=f"No live call {call_id}")
+    return session
 
 
-def _history_messages(history_json: str) -> list[dict]:
-    """Converts the browser's transcript into chat messages, keeping the most recent ones."""
-    try:
-        history = json.loads(history_json or "[]")
-    except json.JSONDecodeError as error:
-        raise HTTPException(status_code=400, detail="history must be a JSON list") from error
-    roles = {"retailer": "user", "agent": "assistant"}
-    messages = [
-        {"role": roles[entry["role"]], "content": str(entry["text"])}
-        for entry in history
-        if isinstance(entry, dict) and entry.get("role") in roles and entry.get("text")
-    ]
-    return messages[-config.LLM_MAX_HISTORY_MESSAGES:]
-
-
-def ask_agent(retailer: Retailer, history: list[dict], retailer_text: str) -> LLMResult:
-    """Gets the agent's next reply and the items extracted from the retailer's last message."""
-    messages = [
-        {"role": "system", "content": system_prompt(retailer, get_store())},
-        *history,
-        {"role": "user", "content": retailer_text},
-    ]
-    result = chat(messages, json_output=True)
-    if not isinstance(result.data, dict) or not str(result.data.get("reply", "")).strip():
-        raise LLMError("Model reply was empty")
-    return result
-
-
-def _option(sku_id: str, packs: int | None) -> dict:
-    product = get_store().get_product(sku_id)
-    return {"sku_id": sku_id, "product": product.label if product else sku_id, "packs": packs}
-
-
-def understand_items(items: list, retailer_id: str) -> list[dict]:
-    """Resolves extracted items to SKUs and pack counts, or to what still needs asking."""
-    store = get_store()
-    history = store.get_history(retailer_id)
-    understood = []
-    for item in items if isinstance(items, list) else []:
-        if not isinstance(item, dict):
-            continue
-        product_text = str(item.get("product_text") or "")
-        match = match_product(product_text, store)
-        resolution = resolve(match.candidates, item.get("quantity"), item.get("unit_said"), history)
-        entry = {
-            "product_text": product_text,
-            "quantity": item.get("quantity"),
-            "unit_said": item.get("unit_said"),
-            "status": "no_match" if match.status == "no_match" else resolution.kind,
-            "sku_id": resolution.sku_id,
-            "packs": resolution.packs,
-            "needs_confirmation": resolution.needs_confirmation,
-            "options": [_option(sku, packs) for sku, packs in resolution.options],
-            "alternatives": [product.label for product in match.alternatives],
-        }
-        if match.status == "no_match":
-            entry["summary"] = f"Not a Marico catalogue product: {product_text}"
-        elif resolution.kind == "resolved":
-            product = store.get_product(resolution.sku_id)
-            entry["summary"] = f"{product.sku_id} {product.label} × {resolution.packs}"
-            if resolution.needs_confirmation:
-                entry["summary"] += " (usual pack, to confirm)"
-        else:
-            entry["summary"] = f"Needs clarification: {resolution.message}"
-        understood.append(entry)
-    return understood
-
-
-def _reply_payload(retailer: Retailer, result: LLMResult, stt_language: str | None) -> tuple[dict, int]:
-    reply = str(result.data["reply"]).strip()
-    # The reply's own language goes first: TTS must match the script the text is written in.
-    preferred = config.LANGUAGE_CODES.get(retailer.language)
-    language = choose_tts_language(result.data.get("language"), stt_language, preferred)
-    speech = synthesize(reply, language)
+def _speak(session: CallSession, reply: AgentReply, stt_language: str | None) -> tuple[dict, int]:
+    # The reply's own script decides first: the voice must match what the text is written in.
+    language = choose_tts_language(reply.language, stt_language, session.language)
+    speech = synthesize(reply.text, language)
     payload = {
-        "reply": reply,
+        "reply": reply.text,
         "reply_language": language,
         "audio_b64": base64.b64encode(speech.audio_bytes).decode("ascii"),
-        "model": result.model,
+        "tools": reply.tools,
+        "model": reply.model,
     }
     return payload, speech.ms
 
 
-@app.get("/")
-def index() -> RedirectResponse:
-    return RedirectResponse("/call.html")
+def _call_state(session: CallSession) -> dict:
+    return {"cart": session.cart.summary(), "status": session.status(), "flags": session.flags}
 
 
 @app.get("/api/health")
@@ -160,64 +94,136 @@ def health() -> dict:
 @app.get("/api/retailers")
 def retailers() -> list[dict]:
     return [
-        {
-            "retailer_id": r.retailer_id,
-            "name": r.name,
-            "city": r.city,
-            "language": r.language,
-            "do_not_call": r.do_not_call,
-        }
+        {"retailer_id": r.retailer_id, "name": r.name, "city": r.city, "language": r.language,
+         "do_not_call": r.do_not_call}
         for r in get_store().retailers.values()
     ]
 
 
-@app.post("/api/voice/start")
-def start_call(request: StartRequest) -> dict:
-    """Generates and speaks the opening greeting in the retailer's preferred language."""
-    started = time.perf_counter()
-    retailer = _retailer(request.retailer_id)
-    result = ask_agent(retailer, [], greeting_instruction(retailer))
-    payload, tts_ms = _reply_payload(retailer, result, None)
-    total_ms = round((time.perf_counter() - started) * 1000)
-    return {**payload, "timings": {"stt_ms": 0, "llm_ms": result.ms, "tts_ms": tts_ms, "total_ms": total_ms}}
-
-
-@app.post("/api/voice/turn")
-def voice_turn(
-    audio: UploadFile = File(...),
-    retailer_id: str = Form(...),
-    history: str = Form("[]"),
-    duration_ms: int | None = Form(None),
-) -> dict:
-    """Runs one retailer turn: STT, LLM reply and extraction, resolution, TTS."""
-    started = time.perf_counter()
-    retailer = _retailer(retailer_id)
-    messages = _history_messages(history)
-
-    transcript = transcribe(
-        audio.file.read(),
-        audio.filename or "turn.webm",
-        duration_s=duration_ms / 1000 if duration_ms else None,
-    )
-    result = ask_agent(retailer, messages, transcript.text or UNCLEAR_SPEECH)
-    understood = understand_items(result.data.get("items", []), retailer.retailer_id) if transcript.text else []
-    payload, tts_ms = _reply_payload(retailer, result, transcript.language_code)
-
-    timings = {
-        "stt_ms": transcript.ms,
-        "llm_ms": result.ms,
-        "tts_ms": tts_ms,
-        "total_ms": round((time.perf_counter() - started) * 1000),
+@app.get("/api/retailers/{retailer_id}")
+def retailer_detail(retailer_id: str) -> dict:
+    store = get_store()
+    retailer = store.get_retailer(retailer_id)
+    if retailer is None:
+        raise HTTPException(status_code=404, detail=f"Unknown retailer {retailer_id}")
+    ctx = build_call_context(retailer.retailer_id, store)
+    recs = build_recommendations(ctx, store)
+    in_window, window_text, window = window_status(retailer, datetime.now())
+    history = [
+        {
+            "sku_id": r.sku_id, "product": ctx.products[r.sku_id].label, "last_qty": r.last_qty,
+            "avg_monthly_qty": r.avg_monthly_qty, "days_since": r.days_since_last_order,
+            "stock": ctx.stock.get(r.sku_id, 0), "price": ctx.products[r.sku_id].price,
+        }
+        for r in ctx.history
+    ]
+    return {
+        "retailer": {
+            "retailer_id": retailer.retailer_id, "name": retailer.name, "city": retailer.city,
+            "state": retailer.state, "language": retailer.language, "outlet_type": retailer.outlet_type,
+            "segment": retailer.segment, "distributor_id": retailer.distributor_id,
+            "purchase_frequency_days": retailer.purchase_frequency_days,
+            "typical_order_value": retailer.typical_order_value, "calling_window": window,
+            "window_status": window_text, "in_window": in_window,
+            "cross_sell_opportunity": retailer.cross_sell_opportunity, "do_not_call": retailer.do_not_call,
+            "due_score": round(due_score(retailer, store), 2),
+        },
+        "history": history,
+        "recommendations": recs.as_dict(),
+        "outcomes": {kind: outcomes.list_outcomes(kind, retailer.retailer_id) for kind in outcomes.KINDS},
     }
-    logger.info("Turn %s %s", retailer.retailer_id, timings)
+
+
+@app.get("/api/call-plan")
+def call_plan() -> dict:
+    return build_call_plan().as_dict()
+
+
+@app.get("/api/outcomes")
+def all_outcomes() -> dict:
+    data = outcomes.all_outcomes()
+    review = [
+        {key: call.get(key) for key in ("call_id", "retailer_id", "retailer_name", "started_at", "outcome", "review_reason")}
+        for call in data["calls"] if call.get("review_needed")
+    ]
+    calls = [
+        {key: call.get(key) for key in ("call_id", "retailer_id", "retailer_name", "started_at", "outcome", "order_id")}
+        for call in data["calls"]
+    ]
+    return {"summary": outcomes.summary(), **{k: v for k, v in data.items() if k != "calls"}, "calls": calls, "review": review}
+
+
+@app.get("/api/calls/{call_id}")
+def call_detail(call_id: str) -> dict:
+    if call_id in sessions:
+        return sessions[call_id].call_record()
+    record = outcomes.load("calls", call_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Unknown call {call_id}")
+    return record
+
+
+@app.get("/api/fillers/{language}")
+def filler_clips(language: str) -> dict:
+    return {"language": language, "clips": fillers.clips(language)}
+
+
+@app.post("/api/calls")
+def start_call(request: StartRequest) -> dict:
+    """Builds the call context first, then speaks the greeting in the preferred language."""
+    started = time.perf_counter()
+    store = get_store()
+    retailer = store.get_retailer(request.retailer_id)
+    if retailer is None:
+        raise HTTPException(status_code=404, detail=f"Unknown retailer {request.retailer_id}")
+    if retailer.do_not_call or outcomes.list_outcomes("do_not_call", retailer.retailer_id):
+        raise HTTPException(status_code=403, detail=f"{retailer.name} is on the do-not-call list")
+
+    session = CallSession(retailer.retailer_id, store)
+    sessions[session.call_id] = session
+    context_ms = round((time.perf_counter() - started) * 1000)
+    reply = greet(session)
+    payload, tts_ms = _speak(session, reply, None)
+    timings = {"context_ms": context_ms, "stt_ms": 0, "llm_ms": reply.llm_ms, "tts_ms": tts_ms,
+               "total_ms": round((time.perf_counter() - started) * 1000)}
+    return {"call_id": session.call_id, "retailer_id": retailer.retailer_id, "retailer_name": retailer.name,
+            **payload, **_call_state(session), "timings": timings}
+
+
+@app.post("/api/calls/{call_id}/turn")
+def call_turn(call_id: str, audio: UploadFile = File(...), duration_ms: int | None = Form(None)) -> dict:
+    """Runs one retailer turn: STT, agent with tools, TTS."""
+    started = time.perf_counter()
+    session = _session(call_id)
+    if session.saved:
+        raise HTTPException(status_code=409, detail="The call has ended")
+    transcript = transcribe(
+        audio.file.read(), audio.filename or "turn.webm", duration_s=duration_ms / 1000 if duration_ms else None,
+    )
+    reply = respond(session, transcript.text, transcript.language_code or None)
+    payload, tts_ms = _speak(session, reply, transcript.language_code)
+    if session.ended:
+        session.finish()
+
+    timings = {"stt_ms": transcript.ms, "llm_ms": reply.llm_ms, "tts_ms": tts_ms,
+               "total_ms": round((time.perf_counter() - started) * 1000)}
+    logger.info("Turn %s %s tools=%s", call_id, timings, reply.tools)
     return {
         "transcript": transcript.text,
         "stt_language": transcript.language_code,
-        "stt_confidence": transcript.language_probability,
-        "understood": understood,
         **payload,
+        **_call_state(session),
         "timings": timings,
     }
+
+
+@app.post("/api/calls/{call_id}/end")
+def end_call(call_id: str) -> dict:
+    """Saves the transcript and outcome; returns them with the order record if one was made."""
+    session = _session(call_id)
+    record = session.finish()
+    order = outcomes.load("orders", session.order_id) if session.order_id else None
+    return {"call": record, "order": order, **_call_state(session)}
 
 
 app.mount("/", StaticFiles(directory=config.BASE_DIR / "web", html=True), name="web")
