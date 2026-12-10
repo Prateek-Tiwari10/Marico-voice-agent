@@ -1,0 +1,147 @@
+import json
+from datetime import datetime
+
+import pytest
+
+from app import config, outcomes
+from app.agent import respond, script_language
+from app.data import DataStore
+from app.prompts import system_prompt
+from app.session import CallSession
+from app.tools import run_tool
+from app.when import parse_when
+
+
+@pytest.fixture(autouse=True)
+def output_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
+
+
+@pytest.fixture
+def store() -> DataStore:
+    return DataStore.load()
+
+
+def _session(store, predicate=lambda ctx: True, verified=True) -> CallSession:
+    for retailer in store.retailers.values():
+        if retailer.do_not_call:
+            continue
+        session = CallSession(retailer.retailer_id, store)
+        if predicate(session.ctx):
+            session.identity_verified = verified
+            return session
+    raise AssertionError("no retailer fits")
+
+
+def _tool(session, name, **args):
+    return run_tool(session, name, json.dumps(args))
+
+
+def test_nothing_private_before_identity(store):
+    session = _session(store, verified=False)
+    prompt = system_prompt(session)
+    for record in session.ctx.history:
+        assert session.ctx.products[record.sku_id].name not in prompt
+    assert "₹" not in prompt
+    assert _tool(session, "find_product", product_text="parachute 500 ml", quantity=1)["error"] == "identity_not_verified"
+    assert _tool(session, "verify_retailer", confirmed=True)["status"] == "verified"
+    assert session.ctx.history[0].sku_id in system_prompt(session)
+
+
+def test_wrong_person_ends_call(store):
+    session = _session(store, verified=False)
+    _tool(session, "verify_retailer", confirmed=False)
+    assert session.ended and session.outcome == "wrong_person" and not session.identity_verified
+
+
+def test_out_of_stock_gives_alternative_and_next_day_follow_up(store):
+    session = _session(store, lambda ctx: ctx.stock.get("P006", 1) == 0 and ctx.stock.get("P008", 0) > 0)
+    result = _tool(session, "find_product", product_text="saffola gold 1 litre", quantity=5, unit_said="piece")
+    assert result["status"] == "unavailable"
+    assert session.ctx.stock[result["alternative"]["sku_id"]] > 0
+    callbacks = outcomes.list_outcomes("callbacks")
+    assert len(callbacks) == 1 and callbacks[0]["kind"] == "product_update"
+    assert datetime.fromisoformat(callbacks[0]["due_at"]).date() > session.started_at.date()
+    assert _tool(session, "add_item", sku_id="P006", packs=5)["error"] == "out_of_stock"
+    assert "product_unavailable" in session.flags and session.review_reasons
+
+
+def test_box_quantity_is_clarified(store):
+    session = _session(store, lambda ctx: ctx.stock.get("P001", 0) > 0)
+    result = _tool(session, "find_product", product_text="parachute 500 ml", quantity=2, unit_said="box")
+    assert result["status"] == "clarify" and not session.cart.lines
+
+
+def test_second_clarification_escalates(store):
+    session = _session(store, lambda ctx: ctx.stock.get("P001", 0) > 0)
+    for _ in range(2):
+        result = _tool(session, "find_product", product_text="parachute 500 ml", quantity=2, unit_said="box")
+    assert result["status"] == "escalated"
+    assert [t["kind"] for t in outcomes.list_outcomes("tickets")] == ["escalation"]
+    assert session.review_reasons
+
+
+def test_quantity_over_stock_refused(store):
+    session = _session(store, lambda ctx: 0 < ctx.stock.get("P001", 0) < 500)
+    stock = session.ctx.stock["P001"]
+    result = _tool(session, "add_item", sku_id="P001", packs=stock + 5)
+    assert result["error"] == "exceeds_stock" and result["available"] == stock
+    assert not session.cart.lines
+
+
+def test_confirm_needs_fresh_read_back(store):
+    session = _session(store, lambda ctx: ctx.stock.get("P001", 0) >= 20)
+    _tool(session, "add_item", sku_id="P001", packs=10)
+    assert _tool(session, "confirm_order")["error"] == "read_back_needed"
+    _tool(session, "read_back_order")
+    _tool(session, "update_item", sku_id="P001", packs=15)
+    assert _tool(session, "confirm_order")["error"] == "read_back_needed"
+    _tool(session, "read_back_order")
+    assert _tool(session, "confirm_order")["ok"]
+    [order] = outcomes.list_outcomes("orders")
+    assert [(line["sku_id"], line["qty"]) for line in order["lines"]] == [("P001", 15)]
+    assert _tool(session, "end_call", outcome="order_placed")["ok"]
+
+
+def test_end_call_refuses_unconfirmed_order(store):
+    session = _session(store, lambda ctx: ctx.stock.get("P001", 0) >= 20)
+    _tool(session, "add_item", sku_id="P001", packs=10)
+    assert _tool(session, "end_call", outcome="order_placed")["error"] == "not_confirmed"
+
+
+def test_unclear_speech_asks_again_without_tools(store):
+    session = _session(store)
+    session.language = "hi-IN"
+    for _ in range(config.UNCLEAR_LIMIT):
+        reply = respond(session, "")
+        assert reply.tools == [] and reply.text
+    assert not session.tool_log and "unclear_speech" in session.flags
+
+
+def test_do_not_call_and_sample_recorded(store):
+    session = _session(store)
+    suggestion = session.recs.suggestion
+    assert _tool(session, "record_sample_request", sku_id=suggestion.sku_id)["ok"]
+    assert not session.cart.lines
+    _tool(session, "mark_do_not_call")
+    assert outcomes.list_outcomes("do_not_call")[0]["retailer_id"] == session.retailer.retailer_id
+    assert session.outcome == "do_not_call"
+
+
+def test_script_language():
+    assert script_language("जी, Parachute 500 ml", "hi-IN") == "hi-IN"
+    assert script_language("जी, Parachute 500 ml", "mr-IN") == "mr-IN"
+    assert script_language("சரி, Parachute", "ta-IN") == "ta-IN"
+    assert script_language("Okay, 10 Parachute", "hi-IN") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("today after 5 pm", datetime(2026, 12, 10, 17, 0)),
+    ("shaam 5 baje", datetime(2026, 12, 10, 17, 0)),
+    ("tomorrow 11 am", datetime(2026, 12, 11, 11, 0)),
+    ("kal isi samay", datetime(2026, 12, 11, 10, 30)),
+    ("in 2 hours", datetime(2026, 12, 10, 12, 30)),
+    ("jab free hounga", None),
+])
+def test_parse_when(text, expected):
+    assert parse_when(text, datetime(2026, 12, 10, 10, 30)) == expected
