@@ -215,7 +215,11 @@ def system_prompt(session) -> str:
         cart=_cart_text(session),
     )
     catalogue = f"Marico catalogue (product: pack sizes):\n{catalogue_lines(session.store)}\n"
-    return "\n".join([_persona(session), ORDER_STAGE.format(shop=retailer.name), plan, catalogue])
+    parts = [_persona(session), ORDER_STAGE.format(shop=retailer.name), plan, catalogue]
+    if LANGUAGE_CODES.get(retailer.language) not in (None, session.language):
+        # Repeated last, where it weighs most: the examples above are in Hinglish.
+        parts.append(f"Reply in {LANGUAGE_NAMES.get(session.language, 'the language the retailer is using')} now.")
+    return "\n".join(parts)
 
 
 GREETINGS = {

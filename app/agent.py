@@ -56,6 +56,12 @@ SAFETY_NETS = [
 ]
 
 
+# A plain "yes, it's me" at the identity check. Any negation sends it to the model instead.
+IDENTITY_YES = re.compile(r"main hi|mai hi|bol raha|bol rahi|haan|han ji|ji haan|\byes\b|speaking|it'?s me|"
+                          r"मैं ही|बोल रहा|बोल रही|हाँ|हां", re.I)
+IDENTITY_NO = re.compile(r"nahi|nahin|nai\b|kaun|galat|wrong|\bnot\b|\bno\b|नहीं|गलत|कौन", re.I)
+
+
 @dataclass
 class AgentReply:
     text: str
@@ -199,6 +205,10 @@ def respond(session: CallSession, retailer_text: str, language_said: str | None 
 
     session.messages.append({"role": "user", "content": retailer_text})
     llm_ms, model, used_tools, text = 0, "", [], ""
+    if not session.identity_verified and IDENTITY_YES.search(retailer_text) and not IDENTITY_NO.search(retailer_text):
+        # A clear confirmation is recorded in code, so the call never stalls at the identity step.
+        run_tool(session, "verify_retailer", '{"confirmed": true}')
+        used_tools.append("verify_retailer")
     for _ in range(config.MAX_TOOL_ROUNDS):
         names = None if session.identity_verified else PRE_VERIFICATION_TOOLS
         reply = chat_with_tools(_messages(session), schemas_for(names))
