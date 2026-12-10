@@ -63,83 +63,148 @@ function renderTiles(summary, plan) {
 
 function statusKind(status) {
   if (status.startsWith("called today: order")) return "good";
+  if (/wrong_person|escalated|complaint/.test(status)) return "bad";
   if (status.startsWith("callback") || status.startsWith("called today")) return "warn";
   return "";
 }
 
-function renderQueue(due) {
-  const body = el("queue");
-  body.replaceChildren();
+// One card in a side list: a bold first line and a muted second line.
+function card(title, meta, kind) {
+  const li = document.createElement("li");
+  li.className = `card ${kind || ""}`;
+  const head = document.createElement("div");
+  head.className = "card-title";
+  head.append(title);
+  const body = document.createElement("div");
+  body.className = "card-meta muted";
+  body.textContent = meta;
+  li.append(head, body);
+  return li;
+}
+
+function emptyCard(list, text) {
+  const li = document.createElement("li");
+  li.className = "muted";
+  li.textContent = text;
+  list.append(li);
+}
+
+function retailerLink(id, name) {
+  return link(`${name} · ${id}`, () => showRetailer(id));
+}
+
+// Due shops grouped by calling window (earliest first), highest priority first inside each.
+function renderWindows(due) {
+  const box = el("windows");
+  box.replaceChildren();
   el("queue-count").textContent = due.length;
-  if (!due.length) emptyRow(body, 10, "Nobody is due today");
+  if (!due.length) {
+    box.textContent = "Nobody is due today";
+    return;
+  }
+  const groups = new Map();
   for (const row of due) {
-    const tr = document.createElement("tr");
-    cell(tr, link(`${row.retailer_id} · ${row.name}`, () => showRetailer(row.retailer_id)));
-    cell(tr, row.city);
-    cell(tr, row.language);
-    cell(tr, row.due_score.toFixed(2), "num");
-    cell(tr, Math.round(row.priority).toLocaleString("en-IN"), "num");
-    cell(tr, pill(row.window_status, row.in_window ? "good" : "warn"));
-    cell(tr, rupees(row.expected_value), "num");
-    cell(tr, row.suggestion || "—");
-    cell(tr, pill(row.status, statusKind(row.status)));
-    const button = document.createElement("a");
-    button.className = "button primary";
-    button.href = `call.html?retailer=${row.retailer_id}`;
-    button.textContent = "Call";
-    cell(tr, button);
-    body.append(tr);
+    if (!groups.has(row.calling_window)) groups.set(row.calling_window, []);
+    groups.get(row.calling_window).push(row);
+  }
+  const order = [...groups.keys()].sort((a, b) => (a === "any time") - (b === "any time") || a.localeCompare(b));
+  for (const window of order) {
+    const rows = groups.get(window);
+    const group = document.createElement("div");
+    group.className = "window-group";
+    const head = document.createElement("h3");
+    const label = document.createElement("span");
+    label.textContent = `${window.replace("-", " – ")} · ${rows.length} shop${rows.length > 1 ? "s" : ""} · ` +
+      `expected ${rupees(rows.reduce((sum, row) => sum + row.expected_value, 0))}`;
+    const first = rows[0];
+    const when = first.in_window ? "calling now" : first.window_status.endsWith("tomorrow") ? "window over for today" : first.window_status;
+    head.append(label, pill(when, first.in_window ? "good" : ""));
+    const table = document.createElement("table");
+    table.innerHTML = `<thead><tr><th class="num">#</th><th>Retailer</th><th>Language</th><th class="num">Due</th>
+      <th class="num">Priority</th><th class="num">Expected</th><th>Suggestion</th><th>Status</th><th></th></tr></thead>`;
+    const body = document.createElement("tbody");
+    rows.forEach((row, index) => {
+      const tr = document.createElement("tr");
+      cell(tr, index + 1, "num muted");
+      const who = cell(tr, retailerLink(row.retailer_id, row.name));
+      const city = document.createElement("div");
+      city.className = "muted small";
+      city.textContent = row.city;
+      who.append(city);
+      cell(tr, row.language);
+      cell(tr, row.due_score.toFixed(2), "num");
+      cell(tr, Math.round(row.priority).toLocaleString("en-IN"), "num");
+      cell(tr, rupees(row.expected_value), "num");
+      cell(tr, row.suggestion || "—");
+      cell(tr, pill(row.status, statusKind(row.status)));
+      const button = document.createElement("a");
+      button.className = "button primary";
+      button.href = `call.html?retailer=${row.retailer_id}`;
+      button.textContent = "Call";
+      cell(tr, button);
+      body.append(tr);
+    });
+    table.append(body);
+    const scroll = document.createElement("div");
+    scroll.className = "scroll";
+    scroll.append(table);
+    group.append(head, scroll);
+    box.append(group);
   }
 }
 
-function renderNotCalling(rows) {
-  const body = el("not-calling");
+function renderDnc(rows) {
+  const list = el("dnc");
+  list.replaceChildren();
+  el("dnc-count").textContent = rows.length;
+  if (!rows.length) emptyCard(list, "Nobody");
+  for (const row of rows) list.append(card(retailerLink(row.retailer_id, row.name), `${row.city} · ${row.reason}`, "bad"));
+}
+
+function renderNotDue(rows) {
+  const body = el("not-due");
   body.replaceChildren();
-  el("skip-count").textContent = rows.length;
+  el("not-due-count").textContent = rows.length;
   for (const row of rows) {
     const tr = document.createElement("tr");
-    cell(tr, link(`${row.retailer_id} · ${row.name}`, () => showRetailer(row.retailer_id)));
+    cell(tr, retailerLink(row.retailer_id, row.name));
     cell(tr, row.city);
     cell(tr, row.due_score.toFixed(2), "num");
-    cell(tr, row.status === "do not call" ? pill(row.reason, "bad") : row.reason);
+    cell(tr, row.reason);
     body.append(tr);
   }
 }
 
-function renderReview(review) {
-  const body = el("review");
-  body.replaceChildren();
-  el("review-count").textContent = review.length;
-  if (!review.length) emptyRow(body, 4, "Nothing to review");
-  for (const call of review) {
-    const tr = document.createElement("tr");
-    cell(tr, link(call.started_at.slice(11, 16), () => showTranscript(call.call_id)));
-    cell(tr, `${call.retailer_id} · ${call.retailer_name}`);
-    cell(tr, words(call.outcome));
-    cell(tr, call.review_reason);
-    body.append(tr);
+function renderFailed(failed) {
+  const list = el("failed");
+  list.replaceChildren();
+  el("failed-count").textContent = failed.length;
+  if (!failed.length) emptyCard(list, "No failed calls");
+  for (const call of [...failed].reverse()) {
+    const title = link(`${call.retailer_name} · ${call.started_at.slice(11, 16)}`, () => showTranscript(call.call_id));
+    list.append(card(title, [words(call.outcome), call.review_reason].filter(Boolean).join(" · "), "bad"));
   }
 }
 
 function renderFollowups(data) {
-  const body = el("followups");
-  body.replaceChildren();
+  const list = el("followups");
+  list.replaceChildren();
   const rows = [
     ...data.callbacks.filter((c) => c.status === "pending").map((c) => [
       c.kind === "product_update" ? "Product update" : "Callback",
       c.retailer_name,
-      c.due_at ? c.due_at.replace("T", " ") : c.when_text,
-      c.reason,
+      [c.due_at ? c.due_at.replace("T", " ").slice(0, 16) : c.when_text, c.reason],
     ]),
-    ...data.samples.map((s) => ["Sample", s.retailer_name, s.product, `via ${s.distributor_id}`]),
-    ...data.tickets.map((t) => [words(t.kind), t.retailer_name, t.created_at.replace("T", " ").slice(0, 16), t.details]),
-    ...data.insights.map((i) => ["Market insight", i.retailer_name, i.city, i.note]),
+    ...data.samples.map((s) => ["Sample", s.retailer_name, [s.product, `via ${s.distributor_id}`]]),
+    ...data.tickets.map((t) => [words(t.kind), t.retailer_name, [t.details]]),
+    ...data.insights.map((i) => ["Market insight", i.retailer_name, [i.city, i.note]]),
   ];
-  if (!rows.length) emptyRow(body, 4, "No follow-ups yet");
-  for (const values of rows) {
-    const tr = document.createElement("tr");
-    values.forEach((value) => cell(tr, value));
-    body.append(tr);
+  el("followup-count").textContent = rows.length;
+  if (!rows.length) emptyCard(list, "No follow-ups yet");
+  for (const [type, name, details] of rows) {
+    const title = document.createElement("span");
+    title.textContent = `${type} · ${name}`;
+    list.append(card(title, details.filter(Boolean).join(" · "), "warn"));
   }
 }
 
@@ -224,10 +289,11 @@ async function refresh() {
     const [plan, data] = await Promise.all([getJson("/api/call-plan"), getJson("/api/outcomes")]);
     el("error").hidden = true;
     renderTiles(data.summary, plan);
-    renderQueue(plan.due);
-    renderNotCalling(plan.not_calling);
-    renderReview(data.review);
+    renderWindows(plan.due);
+    renderFailed(data.failed);
     renderFollowups(data);
+    renderDnc(plan.not_calling.filter((row) => row.status === "do not call"));
+    renderNotDue(plan.not_calling.filter((row) => row.status !== "do not call"));
     el("updated").textContent = `Updated ${new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`;
   } catch (error) {
     el("error").textContent = `Could not load the dashboard: ${error.message}`;

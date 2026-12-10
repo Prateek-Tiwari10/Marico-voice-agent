@@ -6,7 +6,7 @@ state and who gets called are computed in code; the model only phrases them.
 
 ## Who to call today (`app/planner.py`)
 
-- **Never call do-not-call retailers.** They appear under "Not calling today" with the
+- **Never call do-not-call retailers.** They appear in the dashboard's "Do not call" column with the
   reason. A "don't call me again" said on an earlier call counts the same as the flag in
   the data.
 - **Due score** = days since the retailer's most recent order ÷ their usual buying cycle
@@ -117,7 +117,8 @@ A ticket is written to `outputs/tickets/` and a Marico sales colleague calls bac
 Every call's full transcript is saved in `outputs/calls/`. `review_needed` is set, with a
 reason, when a product was unavailable, there was a complaint, an escalation or a
 discount request, identity could not be verified, or speech was unclear twice in a row.
-These appear in the dashboard's "Needs review" list for the human team.
+These appear in the dashboard's "Failed calls" list for the human team, together with
+calls that ended as wrong person, escalation or complaint.
 
 ## Business impact
 
