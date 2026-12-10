@@ -17,3 +17,16 @@ def test_access_code_required_when_set(monkeypatch):
     assert client.get("/api/call-plan", headers={"X-Access-Code": "wrong"}).status_code == 401
     assert client.get("/api/call-plan", headers={"X-Access-Code": "demo-123"}).status_code == 200
     assert client.get("/").status_code == 200
+
+
+def test_failed_calls_listed(monkeypatch, tmp_path):
+    from app import outcomes
+
+    monkeypatch.setattr(config, "DEMO_ACCESS_CODE", "")
+    monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
+    outcomes.save("calls", {"retailer_id": "R001", "outcome": "order_placed", "started_at": "2026-12-10T10:00:00"})
+    outcomes.save("calls", {"retailer_id": "R002", "outcome": "wrong_person", "started_at": "2026-12-10T10:05:00"})
+    outcomes.save("calls", {"retailer_id": "R003", "outcome": "no_order", "review_needed": True,
+                            "started_at": "2026-12-10T10:10:00"})
+    failed = TestClient(app).get("/api/outcomes").json()["failed"]
+    assert sorted(call["retailer_id"] for call in failed) == ["R002", "R003"]

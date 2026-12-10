@@ -154,18 +154,25 @@ def call_plan() -> dict:
     return build_call_plan().as_dict()
 
 
+# Calls that ended without a usable result: a person picks these up.
+FAILED_OUTCOMES = {"wrong_person", "escalated", "complaint"}
+
+
 @app.get("/api/outcomes")
 def all_outcomes() -> dict:
     data = outcomes.all_outcomes()
-    review = [
-        {key: call.get(key) for key in ("call_id", "retailer_id", "retailer_name", "started_at", "outcome", "review_reason")}
-        for call in data["calls"] if call.get("review_needed")
+    review_keys = ("call_id", "retailer_id", "retailer_name", "started_at", "outcome", "review_reason")
+    review = [{key: call.get(key) for key in review_keys} for call in data["calls"] if call.get("review_needed")]
+    failed = [
+        {key: call.get(key) for key in review_keys}
+        for call in data["calls"]
+        if call.get("review_needed") or call.get("outcome") in FAILED_OUTCOMES
     ]
     calls = [
         {key: call.get(key) for key in ("call_id", "retailer_id", "retailer_name", "started_at", "outcome", "order_id")}
         for call in data["calls"]
     ]
-    return {"summary": outcomes.summary(), **{k: v for k, v in data.items() if k != "calls"}, "calls": calls, "review": review}
+    return {"summary": outcomes.summary(), **{k: v for k, v in data.items() if k != "calls"}, "calls": calls, "review": review, "failed": failed}
 
 
 @app.get("/api/calls/{call_id}")
