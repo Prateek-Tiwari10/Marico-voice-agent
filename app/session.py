@@ -38,8 +38,13 @@ class CallSession:
         self.tool_log: list[dict] = []
         self.suggestion_made = False
         self.suggestion_blocked = False
+        self.suggestion_prompted = False
+        self.awaiting_choice: set[str] = set()
         self.clarify_counts: dict[str, int] = {}
         self.unclear_count = 0
+        self.retailer_turns = 0
+        self.last_retailer_text = ""
+        self.read_back_turn: int | None = None
         self.reported_unavailable: set[str] = set()
         self.ended = False
         self.final_outcome: str | None = None
@@ -52,6 +57,9 @@ class CallSession:
 
     def add_turn(self, speaker: str, text: str, language: str | None = None) -> None:
         language = language or self.language
+        if speaker == "retailer":
+            self.retailer_turns += 1
+            self.last_retailer_text = text
         if language and language not in self.languages:
             self.languages.append(language)
         self.transcript.append({

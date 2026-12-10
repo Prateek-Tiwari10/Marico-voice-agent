@@ -7,10 +7,11 @@ misunderstanding) are enforced here, not left to the prompt.
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 
 from app import config, outcomes
-from app.catalog import match_product
+from app.catalog import LINE_KEYWORDS, has_phrase, match_product, normalise
 from app.order import CONFIRMED
 from app.recommender import alternative_for
 from app.session import CallSession
@@ -107,13 +108,18 @@ def _clarify(session: CallSession, key: str, question: str, options: list[dict])
             "message": "Still unclear after asking twice. Say a sales colleague will call back to take this item; "
                        "carry on with the rest of the order.",
         }
+    # These SKUs wait for the retailer's choice; add_item refuses them until one is resolved.
+    session.awaiting_choice.update(option["sku_id"] for option in options)
     return {"status": "clarify", "question": question, "options": options}
 
 
 def find_product(session: CallSession, product_text: str, quantity=None, unit_said: str | None = None) -> dict:
     """Matches the retailer's words to a SKU and pack count, a question to ask, or unavailable."""
     store, ctx = session.store, session.ctx
-    match = match_product(product_text, store)
+    if quantity is None and (stated := _stated_pieces(session.last_retailer_text)) is not None:
+        # The model left the count out, but the retailer said it plainly.
+        quantity, unit_said = stated, "piece"
+    match = match_product(_retailer_words_only(session, product_text), store)
     if match.status == "no_match":
         in_stock = [p for p in match.alternatives if ctx.stock.get(p.sku_id, 0) > 0]
         return _unavailable(session, product_text, None, "not a Marico product we supply", in_stock[0] if in_stock else None)
@@ -124,6 +130,7 @@ def find_product(session: CallSession, product_text: str, quantity=None, unit_sa
         return _unavailable(session, product.label, product.sku_id, "out of stock at the distributor",
                             alternative_for(product.sku_id, ctx))
     if quantity is None and len(candidates) == 1:
+        session.awaiting_choice.clear()
         return {"status": "resolved", **_product_info(session, candidates[0].sku_id), "packs": None,
                 "next": "Ask how many pieces."}
 
@@ -141,12 +148,30 @@ def find_product(session: CallSession, product_text: str, quantity=None, unit_sa
         product = ctx.products[sku_id]
         return _unavailable(session, product.label, sku_id, "out of stock at the distributor", alternative_for(sku_id, ctx))
     result = {"status": "resolved", **_product_info(session, sku_id), "packs": resolution.packs}
+    session.awaiting_choice.clear()
     if resolution.needs_confirmation:
         result["confirm_pack"] = "Several pack sizes fit; confirm this pack with the retailer before adding."
         result["options"] = [{"sku_id": sku, "product": ctx.products[sku].label, "packs": packs} for sku, packs in resolution.options]
     if resolution.packs > result["stock"]:
         result["exceeds_stock"] = f"Only {result['stock']} available; tell the retailer and ask if that many is fine."
+    elif not resolution.needs_confirmation and sku_id not in session.cart.lines:
+        # The retailer named one product and a count: it goes straight into the order, which is
+        # still read back in full before anything is confirmed.
+        added = session.cart.add(sku_id, resolution.packs)
+        if added["ok"]:
+            result["added_to_order"] = True
+            result["cart"] = session.cart.summary()
     return result
+
+
+# "10 piece", "12 pcs", "15 पीस": a count with an explicit piece word, never a pack size like "500 ml".
+PIECE_COUNT = re.compile(r"(\d+)\s*(?:pieces?|pcs?|piece|nag|packets?|bottles?|पीस|नग)\b", re.I)
+
+
+def _stated_pieces(text: str) -> int | None:
+    """The piece count the retailer said, if they said exactly one."""
+    counts = PIECE_COUNT.findall(text or "")
+    return int(counts[0]) if len(counts) == 1 else None
 
 
 def _cart_result(session: CallSession, result: dict) -> dict:
@@ -162,7 +187,38 @@ def _whole(packs):
     return int(number) if number.is_integer() else packs
 
 
+def _retailer_words_only(session: CallSession, product_text: str) -> str:
+    """Drops product-line words the retailer never said ("advansed aloe vera") when they named
+    a brand themselves, so the model cannot turn "parachute chhoti bottle" into one variant."""
+    latest = normalise(session.last_retailer_text)
+    if not any(has_phrase(latest, brand) for brand in session.store.products_by_brand):
+        return product_text
+    said = {
+        LINE_KEYWORDS[word]
+        for turn in session.transcript if turn["speaker"] == "retailer"
+        for word in normalise(turn["text"]).split() if word in LINE_KEYWORDS
+    }
+    kept = [word for word in normalise(product_text).split() if word not in LINE_KEYWORDS or LINE_KEYWORDS[word] in said]
+    return " ".join(kept)
+
+
+def _answer_picks(session: CallSession, sku_id: str) -> bool:
+    """Checks the retailer's latest words, with the brand, against the catalogue: True if
+    they point to exactly this SKU ("coconut oil wali, 200 ml" after a Parachute question)."""
+    product = session.ctx.products.get(sku_id)
+    if product is None:
+        return False
+    match = match_product(f"{product.brand} {session.last_retailer_text}", session.store)
+    return match.status == "resolved" and match.product.sku_id == sku_id
+
+
 def add_item(session: CallSession, sku_id: str, packs: int, mode: str | None = None) -> dict:
+    sku_id = sku_id.strip().upper()
+    if sku_id in session.awaiting_choice:
+        if not _answer_picks(session, sku_id):
+            return _error("ask_first", "The retailer has not clearly chosen between the options yet; ask the "
+                                       "question, then call find_product with their answer")
+        session.awaiting_choice.clear()
     return _cart_result(session, session.cart.add(sku_id, _whole(packs), mode))
 
 
@@ -175,13 +231,25 @@ def remove_item(session: CallSession, sku_id: str) -> dict:
 
 
 def read_back_order(session: CallSession) -> dict:
+    suggestion = session.recs.suggestion
+    if (suggestion and session.cart.lines and not session.suggestion_made and not session.suggestion_blocked
+            and not session.suggestion_prompted):
+        # The one suggestion comes before the read-back; asked for once, then the read-back goes ahead.
+        session.suggestion_prompted = True
+        return _error("suggestion_first", f"Before the read-back, offer {suggestion.product} in one short line as "
+                                          "described in the prompt and wait for the answer. If the retailer is in a "
+                                          "hurry or has already refused, call read_back_order again now.")
     result = session.cart.read_back()
     if result["ok"]:
+        session.read_back_turn = session.retailer_turns
         result["next"] = "Read every line and the total exactly as given, then ask for a clear yes."
     return result
 
 
 def confirm_order(session: CallSession) -> dict:
+    if session.cart.state == "read_back" and session.read_back_turn == session.retailer_turns:
+        # The read-back was just given in this same turn: the retailer has not answered yet.
+        return _error("await_yes", "Read the order to the retailer and wait for their clear yes before confirming")
     result = session.cart.confirm(session.store)
     if result["ok"] and not session.order_id:
         session.order_id = result["order_id"]

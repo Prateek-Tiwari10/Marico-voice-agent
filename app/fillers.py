@@ -1,8 +1,9 @@
-"""Short "let me check" clips played while the agent is still working on a reply.
+"""Short sounds played while the agent is still working on a reply.
 
-They are synthesised once per language when the server starts, in a background thread,
-and kept in memory. The call page plays one only if the real reply is slow, so the
-retailer hears a natural pause instead of silence.
+Two kinds per language: a quick acknowledgement ("हम्म", "अच्छा") for a normal pause, and
+one longer "ek second dijiye" used only when a reply is slow, which is usually a product
+lookup. They are synthesised once when the server starts, in a background thread, and
+kept in memory.
 """
 
 import base64
@@ -14,27 +15,34 @@ from app.voice import VoiceError, synthesize
 
 logger = logging.getLogger(__name__)
 
-FILLERS = {
-    "hi-IN": ["एक मिनट दीजिए, देख के बताता हूँ।", "जी, एक second।"],
-    "en-IN": ["One moment please, let me check.", "Sure, one second."],
-    "mr-IN": ["एक मिनिट, बघून सांगतो."],
-    "gu-IN": ["એક મિનિટ, જોઈને કહું છું."],
-    "bn-IN": ["এক মিনিট, দেখে বলছি।"],
-    "ta-IN": ["ஒரு நிமிடம், பார்த்து சொல்கிறேன்."],
-    "te-IN": ["ఒక్క నిమిషం, చూసి చెప్తాను."],
-    "kn-IN": ["ಒಂದು ನಿಮಿಷ, ನೋಡಿ ಹೇಳ್ತೀನಿ."],
-    "ml-IN": ["ഒരു മിനിറ്റ്, നോക്കി പറയാം."],
-    "od-IN": ["ଗୋଟେ ମିନିଟ୍, ଦେଖି କହୁଛି।"],
-    "pa-IN": ["ਇੱਕ ਮਿੰਟ, ਦੇਖ ਕੇ ਦੱਸਦਾ ਹਾਂ।"],
+SHORT = {"hi-IN": ["हम्म।", "अच्छा।", "जी।"], "en-IN": ["Hmm.", "Okay.", "Right."]}
+LONG = {
+    "hi-IN": "एक second का समय दीजिए।",
+    "en-IN": "Just a second, please.",
+    "mr-IN": "एक सेकंद थांबा.",
+    "gu-IN": "એક સેકન્ડ આપો.",
+    "bn-IN": "এক সেকেন্ড দিন।",
+    "ta-IN": "ஒரு நொடி கொடுங்கள்.",
+    "te-IN": "ఒక్క సెకను ఇవ్వండి.",
+    "kn-IN": "ಒಂದು ಸೆಕೆಂಡ್ ಕೊಡಿ.",
+    "ml-IN": "ഒരു സെക്കൻഡ് തരൂ.",
+    "od-IN": "ଗୋଟେ ସେକେଣ୍ଡ ଦିଅନ୍ତୁ।",
+    "pa-IN": "ਇੱਕ ਸਕਿੰਟ ਦਿਓ।",
 }
 
-_clips: dict[str, list[str]] = {}
+_clips: dict[str, dict[str, list[str]]] = {}
+
+
+def _audio(text: str, language: str) -> str:
+    return base64.b64encode(synthesize(text, language).audio_bytes).decode("ascii")
 
 
 def _build() -> None:
-    for language, lines in FILLERS.items():
+    for language, long_line in LONG.items():
         try:
-            _clips[language] = [base64.b64encode(synthesize(line, language).audio_bytes).decode("ascii") for line in lines]
+            # Languages without their own acknowledgements use "Hmm", which every voice says naturally.
+            short = [_audio(line, language) for line in SHORT.get(language, ["Hmm."])]
+            _clips[language] = {"short": short, "long": [_audio(long_line, language)]}
         except VoiceError as error:
             logger.warning("Filler clips for %s not made: %s", language, error)
     logger.info("Filler clips ready for %d languages", len(_clips))
@@ -46,6 +54,6 @@ def warm_up() -> None:
         threading.Thread(target=_build, name="fillers", daemon=True).start()
 
 
-def clips(language: str) -> list[str]:
-    """Returns base64 WAV clips for the language; empty until they are ready."""
-    return _clips.get(language, [])
+def clips(language: str) -> dict[str, list[str]]:
+    """Returns base64 WAV clips for the language as {"short": [...], "long": [...]}; empty until ready."""
+    return _clips.get(language, {"short": [], "long": []})

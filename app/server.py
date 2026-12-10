@@ -165,7 +165,7 @@ def call_detail(call_id: str) -> dict:
 
 @app.get("/api/fillers/{language}")
 def filler_clips(language: str) -> dict:
-    return {"language": language, "clips": fillers.clips(language)}
+    return {"language": language, **fillers.clips(language)}
 
 
 @app.post("/api/calls")
@@ -200,6 +200,10 @@ def call_turn(call_id: str, audio: UploadFile = File(...), duration_ms: int | No
     transcript = transcribe(
         audio.file.read(), audio.filename or "turn.webm", duration_s=duration_ms / 1000 if duration_ms else None,
     )
+    if not transcript.text and (duration_ms or 0) < config.NOISE_CLIP_MS:
+        # A short clip with no words is background noise, not the retailer: keep listening.
+        return {"ignored": True, "transcript": "", **_call_state(session),
+                "timings": {"stt_ms": transcript.ms, "total_ms": round((time.perf_counter() - started) * 1000)}}
     reply = respond(session, transcript.text, transcript.language_code or None)
     payload, tts_ms = _speak(session, reply, transcript.language_code)
     if session.ended:

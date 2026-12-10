@@ -10,7 +10,8 @@ const MIN_SPEECH_MS = 300;        // shorter bursts are treated as noise
 const MAX_TURN_MS = 24000;        // one turn stays under the 30 s speech-to-text limit
 const IDLE_RESTART_MS = 5000;     // restarts the recorder while waiting, so clips carry little silence
 const TICK_MS = 50;
-const FILLER_DELAY_MS = 700;      // a "let me check" clip plays if the reply takes longer than this
+const ACK_DELAY_MS = 700;         // a short "hmm" / "achha" if the reply has not arrived by then
+const HOLD_DELAY_MS = 2500;       // "ek second dijiye" only for a slow reply, usually a product lookup
 
 const UNCLEAR_SPEECH = "[unclear audio]";
 
@@ -142,18 +143,18 @@ function showOutcome(data) {
 }
 
 async function loadFillers(language) {
-  if (!language || call.fillers[language]?.length) return;
+  if (!language || call.fillers[language]?.short?.length) return;
   try {
     const response = await fetch(`/api/fillers/${language}`);
-    call.fillers[language] = (await response.json()).clips;
+    call.fillers[language] = await response.json();
   } catch {
-    call.fillers[language] = [];
+    call.fillers[language] = { short: [], long: [] };
   }
 }
 
-function playFiller() {
-  // Only while waiting for a reply, and never over the agent's own voice.
-  const clips = call.fillers[call.language] || [];
+function playFiller(kind) {
+  // Only while waiting for a reply, and never over the agent's own voice or another filler.
+  const clips = call.fillers[call.language]?.[kind] || [];
   if (!clips.length || call.player || call.fillerPlayer || call.phase !== "thinking") return;
   const clip = clips[call.fillerIndex++ % clips.length];
   call.fillerPlayer = new Audio(`data:audio/wav;base64,${clip}`);
@@ -324,20 +325,28 @@ async function sendTurn(blob, durationMs) {
   form.append("duration_ms", Math.round(durationMs));
 
   const sentAt = performance.now();
-  const fillerTimer = setTimeout(playFiller, FILLER_DELAY_MS);
+  const fillerTimers = [
+    setTimeout(() => playFiller("short"), ACK_DELAY_MS),
+    setTimeout(() => playFiller("long"), HOLD_DELAY_MS),
+  ];
   try {
     const response = await fetch(`/api/calls/${call.callId}/turn`, { method: "POST", body: form });
     const data = await response.json();
-    clearTimeout(fillerTimer);
+    fillerTimers.forEach(clearTimeout);
     if (!call.active) return;
     if (!response.ok) throw new Error(data.error || data.detail || response.statusText);
 
+    if (data.ignored) {
+      item.remove();
+      setPhase("listening");
+      return;
+    }
     item.querySelector(".text").textContent = data.transcript || UNCLEAR_SPEECH;
     if (data.stt_language) setLanguage(item, data.stt_language);
     addClipLink(item, blob);
     agentSays(data, performance.now() - sentAt);
   } catch (error) {
-    clearTimeout(fillerTimer);
+    fillerTimers.forEach(clearTimeout);
     item.remove();
     showError(`Turn failed: ${error.message}`);
     if (call.active) setPhase("listening");

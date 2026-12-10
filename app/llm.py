@@ -1,4 +1,8 @@
-"""Thin Groq client: one chat call, optional JSON output, timed."""
+"""Thin LLM client (Groq or OpenAI): one chat call, optional JSON output, timed.
+
+Both providers expose the same chat-completions API, so the rest of the app does not
+know which one is in use.
+"""
 
 import json
 import logging
@@ -7,6 +11,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import groq
+import openai
 
 from app import config
 
@@ -25,11 +30,22 @@ class LLMResult:
     ms: int
 
 
+# Error types of both SDKs, so a failure from either provider is handled the same way.
+AUTH_ERRORS = (groq.AuthenticationError, openai.AuthenticationError)
+API_ERRORS = (groq.APIError, openai.APIError)
+
+
 @lru_cache(maxsize=1)
-def _client() -> groq.Groq:
+def _client() -> groq.Groq | openai.OpenAI:
+    # A short timeout and one retry: a stuck request must not hold a live phone call.
+    options = {"timeout": config.LLM_TIMEOUT_SECONDS, "max_retries": 1}
+    if config.LLM_PROVIDER == "openai":
+        if not config.OPENAI_API_KEY:
+            raise LLMError("OPENAI_API_KEY is not set")
+        return openai.OpenAI(api_key=config.OPENAI_API_KEY, **options)
     if not config.GROQ_API_KEY:
         raise LLMError("GROQ_API_KEY is not set")
-    return groq.Groq(api_key=config.GROQ_API_KEY)
+    return groq.Groq(api_key=config.GROQ_API_KEY, **options)
 
 
 def _request(model: str, messages: list[dict], json_output: bool, max_tokens: int) -> str:
@@ -55,12 +71,12 @@ def chat(messages: list[dict], json_output: bool = False, max_tokens: int = 600)
         try:
             text = _request(model, messages, json_output, max_tokens)
             break
-        except groq.AuthenticationError as error:
-            raise LLMError("Groq rejected the API key") from error
-        except groq.APIError as error:
-            logger.warning("Groq request to %s failed: %s", model, error)
+        except AUTH_ERRORS as error:
+            raise LLMError(f"{config.LLM_PROVIDER} rejected the API key") from error
+        except API_ERRORS as error:
+            logger.warning("LLM request to %s failed: %s", model, error)
     else:
-        raise LLMError("Groq is not responding; both models failed")
+        raise LLMError(f"{config.LLM_PROVIDER} is not responding; both models failed")
     ms = round((time.perf_counter() - started) * 1000)
 
     data = None
@@ -103,7 +119,7 @@ def chat_with_tools(
     """Sends a chat request with tool schemas; the model replies with text or tool calls.
 
     Like chat(), the fallback model is tried once if the primary one fails, which also
-    covers the occasional malformed tool call that Groq rejects.
+    covers the occasional malformed tool call that the provider rejects.
     """
     started = time.perf_counter()
     for model in dict.fromkeys([config.LLM_MODEL, config.LLM_FALLBACK_MODEL]):
@@ -116,12 +132,12 @@ def chat_with_tools(
         try:
             response = _client().chat.completions.create(**options)
             break
-        except groq.AuthenticationError as error:
-            raise LLMError("Groq rejected the API key") from error
-        except groq.APIError as error:
-            logger.warning("Groq request to %s failed: %s", model, error)
+        except AUTH_ERRORS as error:
+            raise LLMError(f"{config.LLM_PROVIDER} rejected the API key") from error
+        except API_ERRORS as error:
+            logger.warning("LLM request to %s failed: %s", model, error)
     else:
-        raise LLMError("Groq is not responding; both models failed")
+        raise LLMError(f"{config.LLM_PROVIDER} is not responding; both models failed")
 
     message = response.choices[0].message
     calls = [

@@ -14,6 +14,7 @@ OUTPUT_DIR = BASE_DIR / "outputs"
 load_dotenv(BASE_DIR / ".env")
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
 
 # The date the synthetic data refers to. Days_Since_Last_Order and stock levels are
@@ -29,6 +30,8 @@ STT_MODEL = "saaras:v4"
 STT_MODE = "codemix"
 STT_MAX_SECONDS = 30
 STT_MAX_KEYTERMS = 50
+# A clip shorter than this with no words in it is treated as noise and ignored.
+NOISE_CLIP_MS = 1500
 
 # Text-to-speech (Sarvam Bulbul). Speaker names differ between Bulbul models.
 TTS_MODEL = "bulbul:v3"
@@ -46,9 +49,17 @@ LANGUAGE_CODES = {
     "Telugu": "te-IN", "Malayalam": "ml-IN", "Odia": "od-IN", "Assamese": "as-IN",
 }
 
-# LLM (Groq). Low reasoning effort keeps gpt-oss fast enough for a phone turn.
-LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
-LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "llama-3.3-70b-versatile")
+# LLM. Groq is the default; OpenAI is used when LLM_PROVIDER=openai, or when only an
+# OpenAI key is set. Both speak the same chat-completions API, so only the client and
+# model names change. Low reasoning effort keeps gpt-oss fast enough for a phone turn.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai" if OPENAI_API_KEY and not GROQ_API_KEY else "groq").lower()
+LLM_MODELS = {
+    "groq": ("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+    "openai": ("gpt-4.1-mini", "gpt-4o-mini"),
+}
+LLM_MODEL = os.getenv("LLM_MODEL", LLM_MODELS.get(LLM_PROVIDER, LLM_MODELS["groq"])[0])
+LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", LLM_MODELS.get(LLM_PROVIDER, LLM_MODELS["groq"])[1])
+LLM_TIMEOUT_SECONDS = 15
 LLM_REASONING_EFFORT = "low"
 LLM_MAX_HISTORY_MESSAGES = 12
 
