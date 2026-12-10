@@ -72,4 +72,32 @@
       localStorage.setItem(KEY, entered);
     }
   };
+
+  // "Change access code" in the header, only when the server asks for one.
+  async function addChangeLink() {
+    try {
+      const health = await (await originalFetch("/api/health")).json();
+      if (!health.access_code_required) return;
+    } catch {
+      return;
+    }
+    const controls = document.querySelector("header .controls");
+    if (!controls) return;
+    const link = document.createElement("a");
+    link.href = "#";
+    link.className = "access-change";
+    link.textContent = "Change access code";
+    link.addEventListener("click", async (event) => {
+      event.preventDefault();
+      localStorage.setItem(KEY, await askForCode(""));
+      location.reload();
+    });
+    controls.append(link);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", addChangeLink);
+  } else {
+    addChangeLink();
+  }
 })();
