@@ -52,10 +52,13 @@ uvicorn app.server:app --reload
 Open http://127.0.0.1:8000 in Chrome. Use headphones so the agent's voice does not reach
 the microphone.
 
-- **Dashboard** (`/`): today's call queue sorted by priority, who is not being called and
-  why, results so far, calls that need review with their transcripts, and follow-ups
-  (callbacks, next-day product updates, samples, tickets, market insights). Click a
-  retailer's name for their history, suggested order and suggestion.
+- **Dashboard** (`/`): three columns. In the middle, every shop due today grouped by its
+  calling window (10–12, 12–2, 3–5, 5–7), highest priority first inside each window. On the
+  left, failed calls (wrong person, escalation, complaint or flagged for review; click for
+  the transcript) and follow-ups (callbacks, next-day product updates, samples, tickets,
+  market insights). On the right, the do-not-call shops with the reason. Shops not yet due
+  are in a folded list under the queue. Click a retailer's name for their history,
+  suggested order and suggestion.
 - **Call** (`/call.html?retailer=R011`): press **Call** on a dashboard row. The browser plays
   the shop owner's phone: speak, pause, and the agent replies. The live order panel shows
   items, quantities and value; the outcome and order record appear when the call ends.
@@ -85,8 +88,8 @@ on the service's temporary disk.
 
 ## Demo flow
 
-1. Open the dashboard. 27 retailers are due today; three do-not-call retailers and those not
-   yet due are listed separately with the reason.
+1. Open the dashboard. 27 retailers are due today, grouped by calling window; the three
+   do-not-call retailers are on the right and those not yet due are folded below.
 2. Click a retailer to see their last orders, the suggested quantities and the one
    suggestion with its social proof ("3 other shops in Lucknow buy ...").
 3. Press **Call** (R041 Jaipur is a good one: its distributor is out of Saffola Gold).
@@ -97,8 +100,8 @@ on the service's temporary disk.
 7. Say you need nothing else. The agent pitches one new product with the count of nearby
    shops selling it and offers a free sample. Accept or refuse.
 8. The agent reads back the full order with the total. Correct something, or say "haan, confirm".
-9. Back on the dashboard: the order, the next-day follow-up, the sample request and the call
-   in the review list are all there.
+9. Back on the dashboard: the order, the next-day follow-up and the sample request are
+   there, and the call is under failed calls on the left because it needs review.
 
 ## Tests
 
