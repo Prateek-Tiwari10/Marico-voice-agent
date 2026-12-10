@@ -147,3 +147,29 @@ def test_script_language():
 ])
 def test_parse_when(text, expected):
     assert parse_when(text, datetime(2026, 12, 10, 10, 30)) == expected
+
+
+def test_option_waits_for_the_retailers_choice(store):
+    session = _session(store, lambda ctx: all(ctx.stock.get(sku, 0) > 0 for sku in ("P002", "P004", "P005")))
+    session.add_turn("retailer", "parachute chhoti bottle 10 piece")
+    assert _tool(session, "find_product", product_text="parachute chhoti bottle", quantity=10)["status"] == "clarify"
+    assert _tool(session, "add_item", sku_id="P005", packs=10)["error"] == "ask_first"
+    session.add_turn("retailer", "coconut oil wali, 200 ml")
+    assert _tool(session, "add_item", sku_id="P002", packs=10)["ok"]
+
+
+def test_suggestion_offered_before_read_back(store):
+    session = _session(store, lambda ctx: ctx.stock.get("P001", 0) >= 20)
+    _tool(session, "add_item", sku_id="P001", packs=10)
+    assert _tool(session, "read_back_order")["error"] == "suggestion_first"
+    assert _tool(session, "read_back_order")["ok"]
+
+
+def test_safety_net_records_missed_requests(store):
+    from app.agent import _safety_nets
+
+    session = _session(store)
+    _safety_nets(session, "10 percent extra discount chahiye", used_tools=[])
+    _safety_nets(session, "mujhe dobara call mat karna", used_tools=[])
+    assert [t["kind"] for t in outcomes.list_outcomes("tickets")] == ["discount_request"]
+    assert outcomes.list_outcomes("do_not_call")
