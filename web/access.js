@@ -1,30 +1,65 @@
-// Demo access code. When the server asks for one (401), the page asks once, keeps it in
-// this browser and sends it with every API call. Without a code on the server nothing changes.
+// Demo access code. When the server asks for one (401), an in-page card asks for it, the code
+// is kept in this browser (shared by the dashboard and the call page) and sent with every API
+// call. Without a code on the server nothing changes.
 
 (() => {
   const KEY = "marico-demo-access-code";
   const originalFetch = window.fetch.bind(window);
+  let pending = null;
 
-  async function send(url, options, code) {
+  const stored = () => localStorage.getItem(KEY) || "";
+
+  function showCard(message) {
+    const overlay = document.createElement("div");
+    overlay.className = "access-overlay";
+    overlay.innerHTML = `
+      <form class="panel access-card">
+        <h2>Enter access code</h2>
+        <p class="muted">This demo is protected. The code is shared with you separately.</p>
+        <input type="password" autocomplete="off" aria-label="Access code" required>
+        <p class="access-error" hidden></p>
+        <button type="submit" class="primary">Continue</button>
+      </form>`;
+    const error = overlay.querySelector(".access-error");
+    error.textContent = message;
+    error.hidden = !message;
+    document.body.append(overlay);
+    const input = overlay.querySelector("input");
+    input.focus();
+    return new Promise((resolve) => {
+      overlay.querySelector("form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const code = input.value.trim();
+        if (!code) return;
+        overlay.remove();
+        resolve(code);
+      });
+    });
+  }
+
+  // Requests that fail together share one card.
+  function askForCode(message) {
+    pending ??= showCard(message).finally(() => {
+      pending = null;
+    });
+    return pending;
+  }
+
+  function send(url, options, code) {
     const headers = { ...(options.headers || {}), "X-Access-Code": code };
     return originalFetch(url, { ...options, headers });
   }
 
   window.fetch = async (url, options = {}) => {
     if (!String(url).startsWith("/api/")) return originalFetch(url, options);
-    const used = localStorage.getItem(KEY) || "";
-    let response = await send(url, options, used);
-    if (response.status !== 401) return response;
-
-    // Another request may already have asked for the code; only ask if nothing new was saved.
-    let code = localStorage.getItem(KEY) || "";
-    if (code === used) {
-      code = (window.prompt("Enter the demo access code") || "").trim();
-      if (!code) return response;
-      localStorage.setItem(KEY, code);
+    for (;;) {
+      const code = stored();
+      const response = await send(url, options, code);
+      if (response.status !== 401) return response;
+      // Another request may already have saved a new code; try that before asking.
+      if (stored() !== code) continue;
+      const entered = await askForCode(code ? "Wrong access code, please try again" : "");
+      localStorage.setItem(KEY, entered);
     }
-    response = await send(url, options, code);
-    if (response.status === 401) localStorage.removeItem(KEY);
-    return response;
   };
 })();

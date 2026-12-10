@@ -416,3 +416,45 @@ a.button.primary {
   margin-top: 12px;
   border-top: 1px solid var(--line);
 }
+
+.access-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(246, 247, 249, 0.92);
+}
+
+.access-card {
+  width: min(360px, calc(100% - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.access-card h2 {
+  margin: 0;
+}
+
+.access-card p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.access-card input {
+  font: inherit;
+  font-size: 15px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.access-error {
+  color: var(--error);
+}
+
+a.access-change {
+  font-size: 13px;
+}
