@@ -5,6 +5,7 @@ A call is a CallSession kept in memory. Each turn is speech-to-text, then the ag
 """
 
 import base64
+import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -42,6 +43,17 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Marico GT Voice Agent", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def access_code(request: Request, call_next):
+    """Asks for the demo access code on API calls when one is configured."""
+    path = request.url.path
+    if config.DEMO_ACCESS_CODE and path.startswith("/api/") and path != "/api/health":
+        given = request.headers.get("X-Access-Code", "")
+        if not hmac.compare_digest(given.encode(), config.DEMO_ACCESS_CODE.encode()):
+            return JSONResponse(status_code=401, content={"detail": "Access code required"})
+    return await call_next(request)
 
 
 @app.exception_handler(VoiceError)
@@ -90,6 +102,7 @@ def health() -> dict:
         "llm_model": config.LLM_MODEL,
         "stt_model": config.STT_MODEL,
         "tts_model": config.TTS_MODEL,
+        "access_code_required": bool(config.DEMO_ACCESS_CODE),
     }
 
 
