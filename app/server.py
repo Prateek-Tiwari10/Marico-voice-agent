@@ -5,6 +5,7 @@ A call is a CallSession kept in memory. Each turn is speech-to-text, then the ag
 """
 
 import base64
+import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -32,6 +33,8 @@ sessions: dict[str, CallSession] = {}
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # On a fresh host the outputs folder does not exist yet.
+    config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     store = get_store()
     for issue in store.issues:
         logger.info("Data: %s", issue)
@@ -40,6 +43,17 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Marico GT Voice Agent", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def access_code(request: Request, call_next):
+    """Asks for the demo access code on API calls when one is configured."""
+    path = request.url.path
+    if config.DEMO_ACCESS_CODE and path.startswith("/api/") and path != "/api/health":
+        given = request.headers.get("X-Access-Code", "")
+        if not hmac.compare_digest(given.encode(), config.DEMO_ACCESS_CODE.encode()):
+            return JSONResponse(status_code=401, content={"detail": "Access code required"})
+    return await call_next(request)
 
 
 @app.exception_handler(VoiceError)
@@ -88,6 +102,7 @@ def health() -> dict:
         "llm_model": config.LLM_MODEL,
         "stt_model": config.STT_MODEL,
         "tts_model": config.TTS_MODEL,
+        "access_code_required": bool(config.DEMO_ACCESS_CODE),
     }
 
 
@@ -231,3 +246,9 @@ def end_call(call_id: str) -> dict:
 
 
 app.mount("/", StaticFiles(directory=config.BASE_DIR / "web", html=True), name="web")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=config.PORT)
