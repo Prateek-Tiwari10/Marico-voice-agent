@@ -12,10 +12,11 @@ order state.
 
 ## Live demo
 
-URL: https://<your-service>.onrender.com (placeholder until the service is created)
+URL: https://marico-voice-agent.onrender.com
 
 - The access code is shared separately. The page asks for it once and remembers it in
-  that browser.
+  that browser, for both the dashboard and the call page. A link ending in `?code=...`
+  skips the question.
 - Use Chrome and headphones, as for a local run.
 - Data resets when the service restarts: call outcomes, transcripts and stock changes are
   kept only while the service is running. The free plan also sleeps when idle, so the first
