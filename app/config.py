@@ -30,6 +30,8 @@ STT_MODEL = "saaras:v4"
 STT_MODE = "codemix"
 STT_MAX_SECONDS = 30
 STT_MAX_KEYTERMS = 50
+# A clip shorter than this with no words in it is treated as noise and ignored.
+NOISE_CLIP_MS = 1500
 
 # Text-to-speech (Sarvam Bulbul). Speaker names differ between Bulbul models.
 TTS_MODEL = "bulbul:v3"
