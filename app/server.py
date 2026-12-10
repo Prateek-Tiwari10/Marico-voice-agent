@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import config, fillers, outcomes
+from app import config, fillers, llm, outcomes
 from app.agent import AgentReply, greet, respond
 from app.data import build_call_context, get_store
 from app.llm import LLMError
@@ -93,6 +93,13 @@ def _call_state(session: CallSession) -> dict:
     return {"cart": session.cart.summary(), "status": session.status(), "flags": session.flags}
 
 
+def _llm_route() -> list[str]:
+    try:
+        return [f"{provider} {model}" for provider, model in llm.route()]
+    except LLMError:
+        return []
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {
@@ -100,6 +107,7 @@ def health() -> dict:
         "sarvam_key": bool(config.SARVAM_API_KEY),
         "groq_key": bool(config.GROQ_API_KEY),
         "llm_model": config.LLM_MODEL,
+        "llm_route": _llm_route(),
         "stt_model": config.STT_MODEL,
         "tts_model": config.TTS_MODEL,
         "access_code_required": bool(config.DEMO_ACCESS_CODE),
