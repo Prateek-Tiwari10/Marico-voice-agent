@@ -308,6 +308,15 @@ class DataStore:
                 stock.status = "Out of stock"
             return True
 
+    def release_stock(self, distributor_id: str, sku_id: str, qty: int) -> None:
+        """Returns units taken by reserve_stock, used when a multi-line order fails part way."""
+        with self._stock_lock:
+            stock = self.inventory.get(distributor_id, {}).get(sku_id)
+            if stock is not None and qty > 0:
+                if stock.available == 0:
+                    stock.status = "In stock"
+                stock.available += qty
+
 
 def _check_references(store: DataStore) -> list[str]:
     issues = []
