@@ -37,11 +37,11 @@ Fill in `.env`:
 | Variable | Needed for |
 |---|---|
 | `SARVAM_API_KEY` | Speech-to-text and text-to-speech (voice calls) |
-| `GROQ_API_KEY` | The LLM (default provider) |
-| `OPENAI_API_KEY` + `LLM_PROVIDER=openai` | Optional: use OpenAI instead of Groq |
+| `OPENAI_API_KEY` + `LLM_PROVIDER=openai` | The LLM: OpenAI gpt-4.1-mini (tested on all 19 scenarios) |
+| `GROQ_API_KEY` | Optional: Groq gpt-oss-120b instead, with `LLM_PROVIDER=groq` |
 
 A free Groq key is limited to 8,000 tokens a minute, which is about one agent turn a minute.
-Use a paid Groq tier or OpenAI for real calls and for the scenario run.
+Use OpenAI or a paid Groq tier for real calls and for the scenario run.
 
 ## Run
 
