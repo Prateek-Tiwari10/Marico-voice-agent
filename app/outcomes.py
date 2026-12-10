@@ -20,7 +20,7 @@ ID_FIELDS = {
     "do_not_call": "request_id", "insights": "insight_id", "calls": "call_id",
 }
 ID_PREFIXES = {
-    "callbacks": "CB", "tickets": "TKT", "samples": "SMP", "do_not_call": "DNC", "insights": "INS", "calls": "CALL",
+    "orders": "ORD", "callbacks": "CB", "tickets": "TKT", "samples": "SMP", "do_not_call": "DNC", "insights": "INS", "calls": "CALL",
 }
 
 
@@ -41,7 +41,8 @@ def _folder(kind: str) -> Path:
 def save(kind: str, record: dict) -> dict:
     """Writes one record; an existing file with the same ID is overwritten, never duplicated."""
     id_field = ID_FIELDS[kind]
-    record.setdefault(id_field, new_id(kind))
+    if not record.get(id_field):
+        record[id_field] = new_id(kind)
     record.setdefault("created_at", now_iso())
     folder = _folder(kind)
     folder.mkdir(parents=True, exist_ok=True)
