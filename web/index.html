@@ -20,51 +20,43 @@
 
     <section id="tiles" class="tiles"></section>
 
-    <section class="panel">
-      <h2>Call queue <span id="queue-count" class="pill"></span></h2>
-      <div class="scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Retailer</th><th>City</th><th>Language</th><th class="num">Due</th><th class="num">Priority</th>
-              <th>Window</th><th class="num">Expected</th><th>Suggestion</th><th>Status</th><th></th>
-            </tr>
-          </thead>
-          <tbody id="queue"></tbody>
-        </table>
+    <div class="board">
+      <aside class="side">
+        <section class="panel">
+          <h2>Failed calls <span id="failed-count" class="pill bad"></span></h2>
+          <ul id="failed" class="cards"></ul>
+        </section>
+        <section class="panel">
+          <h2>Follow-ups <span id="followup-count" class="pill warn"></span></h2>
+          <ul id="followups" class="cards"></ul>
+        </section>
+      </aside>
+
+      <div class="centre">
+        <section class="panel">
+          <h2>To call today, by calling window <span id="queue-count" class="pill"></span></h2>
+          <div id="windows"></div>
+        </section>
+        <section id="transcript-view" class="panel" hidden></section>
+        <section id="detail" class="panel" hidden></section>
+        <details class="panel not-due">
+          <summary>Not due today <span id="not-due-count" class="pill"></span></summary>
+          <div class="scroll short">
+            <table>
+              <thead><tr><th>Retailer</th><th>City</th><th class="num">Due</th><th>Reason</th></tr></thead>
+              <tbody id="not-due"></tbody>
+            </table>
+          </div>
+        </details>
       </div>
-    </section>
 
-    <section id="detail" class="panel" hidden></section>
-
-    <div class="two-col">
-      <section class="panel">
-        <h2>Needs review <span id="review-count" class="pill"></span></h2>
-        <table>
-          <thead><tr><th>Call</th><th>Retailer</th><th>Outcome</th><th>Reason</th></tr></thead>
-          <tbody id="review"></tbody>
-        </table>
-        <div id="transcript-view" hidden></div>
-      </section>
-
-      <section class="panel">
-        <h2>Follow-ups</h2>
-        <table>
-          <thead><tr><th>Type</th><th>Retailer</th><th>When / item</th><th>Reason</th></tr></thead>
-          <tbody id="followups"></tbody>
-        </table>
-      </section>
+      <aside class="side">
+        <section class="panel">
+          <h2>Do not call <span id="dnc-count" class="pill bad"></span></h2>
+          <ul id="dnc" class="cards"></ul>
+        </section>
+      </aside>
     </div>
-
-    <section class="panel">
-      <h2>Not calling today <span id="skip-count" class="pill"></span></h2>
-      <div class="scroll short">
-        <table>
-          <thead><tr><th>Retailer</th><th>City</th><th class="num">Due</th><th>Reason</th></tr></thead>
-          <tbody id="not-calling"></tbody>
-        </table>
-      </div>
-    </section>
   </main>
 
   <script src="access.js"></script>
