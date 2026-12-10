@@ -51,3 +51,13 @@ LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "llama-3.3-70b-versatile")
 LLM_REASONING_EFFORT = "low"
 LLM_MAX_HISTORY_MESSAGES = 12
+
+# Recommendations: how many due SKUs to lead with, and how many other shops must stock a
+# product before "other shops nearby are selling it" is said.
+REPLENISH_TOP_N = 3
+SOCIAL_PROOF_MIN_PEERS = 2
+
+# Agent guards.
+MAX_TOOL_ROUNDS = 4
+CLARIFY_LIMIT = 2
+UNCLEAR_LIMIT = 2
