@@ -173,3 +173,12 @@ def test_safety_net_records_missed_requests(store):
     _safety_nets(session, "mujhe dobara call mat karna", used_tools=[])
     assert [t["kind"] for t in outcomes.list_outcomes("tickets")] == ["discount_request"]
     assert outcomes.list_outcomes("do_not_call")
+
+
+def test_quantity_taken_from_retailer_words_when_missing(store):
+    session = _session(store, lambda ctx: ctx.stock.get("P001", 0) >= 20)
+    session.add_turn("retailer", "Parachute 500 ml 10 piece bhej do")
+    result = _tool(session, "find_product", product_text="parachute 500 ml")
+    assert result["status"] == "resolved" and result["packs"] == 10
+    session.add_turn("retailer", "Parachute 500 ml bhej do")
+    assert _tool(session, "find_product", product_text="parachute 500 ml")["packs"] is None

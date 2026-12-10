@@ -7,6 +7,7 @@ misunderstanding) are enforced here, not left to the prompt.
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 
 from app import config, outcomes
@@ -115,6 +116,9 @@ def _clarify(session: CallSession, key: str, question: str, options: list[dict])
 def find_product(session: CallSession, product_text: str, quantity=None, unit_said: str | None = None) -> dict:
     """Matches the retailer's words to a SKU and pack count, a question to ask, or unavailable."""
     store, ctx = session.store, session.ctx
+    if quantity is None and (stated := _stated_pieces(session.last_retailer_text)) is not None:
+        # The model left the count out, but the retailer said it plainly.
+        quantity, unit_said = stated, "piece"
     match = match_product(product_text, store)
     if match.status == "no_match":
         in_stock = [p for p in match.alternatives if ctx.stock.get(p.sku_id, 0) > 0]
@@ -151,6 +155,16 @@ def find_product(session: CallSession, product_text: str, quantity=None, unit_sa
     if resolution.packs > result["stock"]:
         result["exceeds_stock"] = f"Only {result['stock']} available; tell the retailer and ask if that many is fine."
     return result
+
+
+# "10 piece", "12 pcs", "15 पीस": a count with an explicit piece word, never a pack size like "500 ml".
+PIECE_COUNT = re.compile(r"(\d+)\s*(?:pieces?|pcs?|piece|nag|packets?|bottles?|पीस|नग)\b", re.I)
+
+
+def _stated_pieces(text: str) -> int | None:
+    """The piece count the retailer said, if they said exactly one."""
+    counts = PIECE_COUNT.findall(text or "")
+    return int(counts[0]) if len(counts) == 1 else None
 
 
 def _cart_result(session: CallSession, result: dict) -> dict:
