@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Call · Marico GT Voice Agent</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Marico GT Voice Agent</h1>
+    <div class="controls">
+      <select id="retailer" aria-label="Retailer"></select>
+      <button id="start" class="primary">Start call</button>
+      <button id="end" disabled>End call</button>
+      <label class="toggle"><input type="checkbox" id="handsfree" checked> Hands-free</label>
+    </div>
+  </header>
+
+  <main>
+    <section class="status">
+      <span id="phase" class="phase idle">idle</span>
+      <span id="retailer-info"></span>
+      <span id="averages" class="averages"></span>
+    </section>
+
+    <div id="error" class="error" hidden></div>
+
+    <ol id="transcript" class="transcript"></ol>
+
+    <section class="talk">
+      <button id="hold" disabled>Hold to talk</button>
+      <p class="hint">Use headphones so the agent's voice does not reach the microphone.</p>
+    </section>
+  </main>
+
+  <script src="call.js"></script>
+</body>
+</html>
