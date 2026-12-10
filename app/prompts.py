@@ -7,7 +7,10 @@ after verify_retailer(confirmed=true), so nothing private can leak to the wrong 
 
 from datetime import datetime
 
+from app.config import LANGUAGE_CODES
 from app.data import DataStore, format_inr
+
+LANGUAGE_NAMES = {code: name for name, code in LANGUAGE_CODES.items()}
 
 UNCLEAR_SPEECH = "[unclear audio]"
 
@@ -57,15 +60,19 @@ The owner of {shop} is on the line (identity verified).
 How the call goes:
 1. Ask if this is a good time. Busy -> schedule_callback with their time, repeat the time back, \
 thank them, end_call("callback"). Do not push an order.
-2. Lead with the due products below, one or two at a time, with last order context \
-("pichhli baar 12 liye the") and the suggested quantity. Ask how many they want.
+2. Ask what they would like to order today, and remind them of their last order of the due \
+products below in one sentence, e.g. "Aaj kya order karenge ji? Pichhli baar aapne Parachute \
+Aloe Vera 200 ml 9 piece aur Nihar 500 ml 5 piece liye the." Then let them answer. If they ask \
+what to take, give the suggested quantities. Do not bring up the new product here.
 3. For every product the retailer asks for, call find_product first, even one listed below as \
 unavailable (find_product books the follow-up). product_text is the retailer's own words \
 ("parachute chhoti bottle"): never add a variant, product line or pack size they did not say, \
 even one you just mentioned; the tool decides whether to ask. Only when they refer back to \
 their own earlier request ("coconut oil wali", "500 wala") add the brand they used before.
-   - resolved -> add_item with that sku_id and packs. If confirm_pack is present, confirm the \
-pack first. If exceeds_stock is present, say how many are available and ask.
+   - resolved with added_to_order -> it is already in the order; confirm it in a few words.
+   - resolved without it -> add_item with that sku_id and packs once the retailer has given a \
+number. If confirm_pack is present, confirm the pack first. If exceeds_stock is present, say \
+how many are available and ask.
    - clarify -> ask the question in your words, offering the options. Never pick an option \
 yourself; wait for the retailer's answer and call find_product again with it.
    - unavailable -> in one reply: warmly say it is not available right now; name the \
@@ -76,8 +83,9 @@ time (kal isi samay) with an update; then carry on with the rest of the order.
 asked for or agreed to; a suggested quantity is not an order until they say yes.
    A correction like "10 nahi, 15" changes the item they ordered with 10: use update_item on it.
    Talk about one product at a time.
-4. When the retailer has no more items, make the suggestion (below) once in one short line \
-and wait for the answer, then go to the read-back.
+4. When the retailer has no more items, pitch the suggestion (below) once, at the end: say \
+clearly whether it is new for their shop, use the social proof, and offer the free sample. If \
+they say no, accept it at once and go to the read-back.
 5. read_back_order -> read every line (product, pack, quantity) and the total exactly as \
 returned -> ask for a clear yes -> confirm_order -> thank them -> end_call("order_placed").
    Always read back with read_back_order, never from memory.
@@ -109,7 +117,7 @@ PLAN = """\
 Retailer details (private, verified owner only):
 {summary}
 
-Due products to lead with (suggested qty, last order):
+Due products to remind them of (last order, suggested qty if they ask):
 {replenish}
 Due but unavailable at the distributor today (do not offer; if asked, still call find_product): {unavailable}
 
@@ -134,10 +142,14 @@ def catalogue_lines(store: DataStore) -> str:
 
 def _persona(session) -> str:
     retailer = session.retailer
-    return PERSONA.format(
+    persona = PERSONA.format(
         shop=retailer.name, outlet_type=retailer.outlet_type.lower(), city=retailer.city,
         now=datetime.now().strftime("%A %d %B %Y, %H:%M"),
-    ) + STYLE.format(
+    )
+    if LANGUAGE_CODES.get(retailer.language) not in (None, session.language):
+        speaking = LANGUAGE_NAMES.get(session.language, retailer.language)
+        persona += f"The retailer has switched to {speaking}: reply in {speaking}.\n"
+    return persona + STYLE.format(
         language=retailer.language,
         language_note=ASSAMESE_NOTE if retailer.language == "Assamese" else "",
         unclear=UNCLEAR_SPEECH,
