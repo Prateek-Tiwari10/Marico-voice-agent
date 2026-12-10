@@ -10,6 +10,17 @@ do-not-call requests, and offers one relevant new product per call with a free s
 The model handles the conversation; Python decides every price, stock check, quantity and
 order state.
 
+## Live demo
+
+URL: https://<your-service>.onrender.com (placeholder until the service is created)
+
+- The access code is shared separately. The page asks for it once and remembers it in
+  that browser.
+- Use Chrome and headphones, as for a local run.
+- Data resets when the service restarts: call outcomes, transcripts and stock changes are
+  kept only while the service is running. The free plan also sleeps when idle, so the first
+  request after a pause takes up to a minute.
+
 ## Setup
 
 Python 3.11+.
@@ -48,6 +59,29 @@ the microphone.
 - **Call** (`/call.html?retailer=R011`): press **Call** on a dashboard row. The browser plays
   the shop owner's phone: speak, pause, and the agent replies. The live order panel shows
   items, quantities and value; the outcome and order record appear when the call ends.
+
+## Deploy on Render
+
+Create a **Web Service** from this repository (Python runtime; `.python-version` pins 3.11).
+
+| Setting | Value |
+|---|---|
+| Build command | `pip install -r requirements.txt` |
+| Start command | `uvicorn app.server:app --host 0.0.0.0 --port $PORT` |
+| Health check path | `/api/health` |
+
+Environment variables:
+
+| Variable | Value |
+|---|---|
+| `SARVAM_API_KEY` | Sarvam key (speech) |
+| `OPENAI_API_KEY` | OpenAI key, with `LLM_PROVIDER=openai` |
+| `LLM_PROVIDER` | `openai`, or leave unset and set `GROQ_API_KEY` for Groq |
+| `GROQ_API_KEY` | Only if using Groq |
+| `DEMO_ACCESS_CODE` | Any code; every `/api/*` call except `/api/health` must send it |
+
+Render builds whatever is on `main` when the deploy starts. `outputs/` is created at start-up
+on the service's temporary disk.
 
 ## Demo flow
 
