@@ -177,11 +177,15 @@ def remove_item(session: CallSession, sku_id: str) -> dict:
 def read_back_order(session: CallSession) -> dict:
     result = session.cart.read_back()
     if result["ok"]:
+        session.read_back_turn = session.retailer_turns
         result["next"] = "Read every line and the total exactly as given, then ask for a clear yes."
     return result
 
 
 def confirm_order(session: CallSession) -> dict:
+    if session.cart.state == "read_back" and session.read_back_turn == session.retailer_turns:
+        # The read-back was just given in this same turn: the retailer has not answered yet.
+        return _error("await_yes", "Read the order to the retailer and wait for their clear yes before confirming")
     result = session.cart.confirm(session.store)
     if result["ok"] and not session.order_id:
         session.order_id = result["order_id"]

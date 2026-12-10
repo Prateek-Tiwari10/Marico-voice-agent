@@ -48,7 +48,8 @@ LANGUAGE_CODES = {
 
 # LLM (Groq). Low reasoning effort keeps gpt-oss fast enough for a phone turn.
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
-LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "llama-3.3-70b-versatile")
+LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "openai/gpt-oss-20b")
+LLM_TIMEOUT_SECONDS = 15
 LLM_REASONING_EFFORT = "low"
 LLM_MAX_HISTORY_MESSAGES = 12
 

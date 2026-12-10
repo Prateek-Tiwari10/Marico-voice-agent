@@ -97,6 +97,8 @@ def test_confirm_needs_fresh_read_back(store):
     _tool(session, "update_item", sku_id="P001", packs=15)
     assert _tool(session, "confirm_order")["error"] == "read_back_needed"
     _tool(session, "read_back_order")
+    assert _tool(session, "confirm_order")["error"] == "await_yes"
+    session.add_turn("retailer", "haan ji, confirm")
     assert _tool(session, "confirm_order")["ok"]
     [order] = outcomes.list_outcomes("orders")
     assert [(line["sku_id"], line["qty"]) for line in order["lines"]] == [("P001", 15)]

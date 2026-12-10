@@ -29,7 +29,8 @@ class LLMResult:
 def _client() -> groq.Groq:
     if not config.GROQ_API_KEY:
         raise LLMError("GROQ_API_KEY is not set")
-    return groq.Groq(api_key=config.GROQ_API_KEY)
+    # A short timeout and one retry: a stuck request must not hold a live phone call.
+    return groq.Groq(api_key=config.GROQ_API_KEY, timeout=config.LLM_TIMEOUT_SECONDS, max_retries=1)
 
 
 def _request(model: str, messages: list[dict], json_output: bool, max_tokens: int) -> str:
